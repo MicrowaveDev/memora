@@ -26,3 +26,25 @@ export class MemoryExtractionError extends AppError {
     super(502, 'MEMORY_EXTRACTION_FAILED', 'Unable to extract memories from the conversation.');
   }
 }
+
+export class EmbeddingGenerationError extends AppError {
+  constructor() {
+    super(502, 'EMBEDDING_GENERATION_FAILED', 'Unable to generate an embedding for this text.');
+  }
+}
+
+export class EmbeddingDimensionMismatchError extends AppError {
+  constructor(expected: number, actual: number) {
+    super(
+      502,
+      'EMBEDDING_DIMENSION_MISMATCH',
+      `Expected an embedding with ${expected} dimensions but received ${actual}.`,
+    );
+  }
+}
+
+export class VectorSearchError extends AppError {
+  constructor() {
+    super(500, 'VECTOR_SEARCH_FAILED', 'Unable to complete the similarity search.');
+  }
+}

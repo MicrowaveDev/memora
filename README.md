@@ -6,13 +6,14 @@ formation, retrieval, lifecycle management, consolidation and reflection.
 
 ## Current Phase
 
-**Phase 2 — Intelligent Memory Formation**
+**Phase 3 — Semantic Memory Retrieval**
 
-Phase 2 introduces intelligent memory formation. Memora analyzes conversations using an
-LLM, extracts potentially useful long-term memories, classifies them as semantic,
-episodic or procedural, assigns importance and confidence scores, performs basic
-deduplication, and optionally persists the resulting memories. Phase 1's persistent CRUD
-API is unchanged and still works independently of the LLM integration.
+Phase 3 adds semantic search on top of Phase 2's formation pipeline. Every memory
+accepted by `/memory/extract-and-save` is now embedded and stored as a vector alongside
+its text. A new endpoint, `POST /api/v1/memories/search`, embeds a natural-language query
+and uses PostgreSQL + pgvector to find the memories whose *meaning* is closest to it —
+even when the wording is completely different. Phase 1's CRUD API and Phase 2's formation
+API are unchanged.
 
 ## Architecture
 
@@ -52,13 +53,29 @@ Memory Service
 PostgreSQL
 ```
 
+**Phase 3 — semantic retrieval** (reuses the Phase 1 repository; adds one new service)
+
+```
+Memory text (on accept)          Query (on search)
+     ↓                                ↓
+Embedding Provider              Embedding Provider
+     ↓                                ↓
+   vector                          query vector
+     ↓                                ↓
+PostgreSQL (pgvector column)  →  pgvector cosine similarity search
+                                       ↓
+                                 Top-K memories + similarity
+```
+
 Each layer has one job: routes parse HTTP and call the controller, the controller adapts
 HTTP to the service, the service holds business logic, and the repository is the only
-place that talks to Prisma. The memory formation pipeline is a separate module that
-*calls* the existing Memory Service to persist — it never writes to Prisma directly, and
-the LLM never writes to the database. The LLM only proposes candidates; the application
-decides whether to store them. This keeps future phases (retrieval, lifecycle,
-consolidation) addable as new services without touching the API layer.
+place that talks to Prisma/SQL. The memory formation pipeline and the new
+`MemorySearchService` both *call* the Memory Repository to persist or query — neither the
+LLM nor the embedding model ever writes to the database directly. They only produce
+candidates/vectors; the application decides what to do with them. Search does not depend
+on the LLM at all — it only needs the embedding provider and pgvector, so it keeps
+working even if `LLM_API_KEY` is never configured. This keeps future phases (ranking,
+lifecycle, consolidation) addable as new services without touching the API layer.
 
 ## Features
 
@@ -83,6 +100,25 @@ consolidation) addable as new services without touching the API layer.
   deduplication against existing memories of the same type
 - Clean `MEMORY_EXTRACTION_FAILED` error on any LLM failure (timeout, bad output, empty
   response) — no partially-created memories
+- Accepted, non-duplicate memories are now embedded and their vector persisted alongside
+  them, atomically with the create (embedding failure creates nothing)
+
+**Phase 3 — semantic retrieval**
+- `POST /api/v1/memories/search` — embed a natural-language query and return the most
+  semantically similar memories via pgvector cosine similarity
+- Embedding provider abstraction (`EmbeddingProvider`) mirroring the Phase 2 `LLMProvider`
+  pattern; one real provider (`OpenAIEmbeddingProvider`) plus a deterministic
+  `FakeEmbeddingProvider` for tests
+- Optional `memoryType` filter and `minSimilarity` threshold on search
+- Memories created via plain CRUD (`POST /api/v1/memories`) are never embedded
+  automatically — only the formation pipeline embeds. Such memories, and any memory
+  created before Phase 3, are safely skipped by search (`WHERE embedding IS NOT NULL`)
+  rather than causing an error
+- `pnpm memory:backfill` — a simple synchronous script that finds memories missing an
+  embedding, generates one, and stores it (batches of 20, reports progress/failures,
+  exits non-zero if any memory failed)
+- Clean `EMBEDDING_GENERATION_FAILED` / `EMBEDDING_DIMENSION_MISMATCH` /
+  `VECTOR_SEARCH_FAILED` errors — no raw provider or database internals leak to clients
 
 ## Tech Stack
 
@@ -93,9 +129,13 @@ consolidation) addable as new services without touching the API layer.
 - **Zod** — single source of truth for request validation, reused for both runtime
   checks and OpenAPI schema generation (via `fastify-type-provider-zod`); also validates
   raw LLM output before it's trusted as a candidate memory
-- **PostgreSQL** — durable relational storage for memory records
+- **PostgreSQL + pgvector** — one database for both memory records and their embeddings.
+  We didn't add a separate vector database: PostgreSQL already stores the application's
+  memory records, and pgvector lets it also perform vector similarity search, so there's
+  one less moving part to run and operate
 - **Vitest** — fast test runner, used here for integration tests against a real database;
-  LLM calls are tested against a deterministic `FakeLLMProvider`, never a real API
+  LLM and embedding calls are tested against deterministic `FakeLLMProvider` /
+  `FakeEmbeddingProvider` implementations, never a real API
 - **TypeScript (strict)** — catches boundary mistakes at compile time
 
 ## Setup
@@ -125,9 +165,13 @@ pnpm dev                # starts the API with hot reload
 ```
 
 Set `LLM_API_KEY` in `.env` to use the `/api/v1/memory/extract*` endpoints (an OpenAI key,
-used with the `LLM_MODEL` you configure, default `gpt-4o-mini`). Everything else —
-including all of Phase 1 — works with no LLM configuration at all; the extraction
-endpoints simply return a clean `MEMORY_EXTRACTION_FAILED` error until a key is set.
+used with the `LLM_MODEL` you configure, default `gpt-4o-mini`). Set `EMBEDDING_API_KEY`
+to use `/api/v1/memory/extract-and-save` (it embeds accepted memories) and
+`/api/v1/memories/search` (it embeds the query) — an OpenAI key, used with
+`EMBEDDING_MODEL` (default `text-embedding-3-small`). Everything else — including all of
+Phase 1 — works with no LLM or embedding configuration at all; those endpoints simply
+return a clean error (`MEMORY_EXTRACTION_FAILED` / `EMBEDDING_GENERATION_FAILED`) until a
+key is set.
 
 ## Database
 
@@ -146,6 +190,51 @@ pnpm prisma:migrate   # prisma migrate dev — create/apply a migration in devel
 pnpm prisma:deploy    # prisma migrate deploy — apply existing migrations (used in Docker)
 pnpm prisma:generate  # regenerate the Prisma Client after schema changes
 ```
+
+### Vectors and pgvector
+
+The `memories` table has an `embedding vector(1536)` column, added by the
+`add_pgvector_embedding` migration (which also runs `CREATE EXTENSION IF NOT EXISTS
+vector`, so a fresh `pgvector/pgvector:pg16` database needs no separate setup step).
+1536 is the native output size of `text-embedding-3-small`, the model this project
+standardizes on (`EMBEDDING_MODEL` / `EMBEDDING_DIMENSIONS` in `.env`) — every stored
+embedding and every query embedding must have exactly this many dimensions, which the
+app validates before writing or searching. **Changing `EMBEDDING_DIMENSIONS` means
+switching models, and requires a new migration to alter the column's width** — it isn't
+just a config toggle.
+
+Prisma has no native type for `vector`, so the column is declared as
+`Unsupported("vector(1536)")` in `schema.prisma`. That makes it invisible to Prisma
+Client's normal query builder (no `select`/`create` support for it), so all embedding
+reads and writes go through hand-written, parameterized raw SQL in
+[memory.repository.ts](src/modules/memories/memory.repository.ts) — never through string
+concatenation.
+
+**No vector index yet, on purpose.** At resume/MVP dataset sizes, an exact sequential
+scan over `embedding <=> query` is fast and always exactly correct. An approximate index
+(pgvector supports `ivfflat` and `hnsw`) only pays off once a sequential scan is actually
+slow — roughly tens of thousands of rows and up — and adds tuning (list/probe counts,
+`ef_construction`) and a recall/speed trade-off that isn't worth taking on prematurely.
+When the table grows enough for this to matter, add:
+```sql
+CREATE INDEX ON memories USING hnsw (embedding vector_cosine_ops);
+```
+
+### Backfilling embeddings
+
+Memories created before Phase 3, or through the plain `POST /api/v1/memories` endpoint
+(which never embeds — see Features above), have no embedding and are invisible to search.
+Fill them in with:
+
+```bash
+pnpm memory:backfill
+```
+
+This is a single synchronous script ([scripts/backfill-embeddings.ts](scripts/backfill-embeddings.ts))
+— no queues, no workers. It lists every memory with `embedding IS NULL`, embeds their
+content in batches of 20 (one API call per batch), and writes each embedding back
+immediately, so re-running it is always safe and only ever processes what's still
+missing. It logs per-memory progress/failures and exits non-zero if anything failed.
 
 ## API
 
@@ -217,6 +306,67 @@ curl -X POST http://localhost:3000/api/v1/memory/extract-and-save \
   }'
 ```
 
+**Semantic search over stored memories**
+
+```bash
+curl -X POST http://localhost:3000/api/v1/memories/search \
+  -H "Content-Type: application/json" \
+  -d '{
+    "query": "What programming language does the user prefer for backend work?",
+    "limit": 5
+  }'
+```
+
+If you previously stored *"The user prefers TypeScript for backend development."* via
+`/memory/extract-and-save`, this query retrieves it even though it shares almost no
+words with the memory's text — see "Why Embeddings?" below. Add `"memoryType"` to filter
+by type, or `"minSimilarity"` (0–1) to drop weak matches:
+
+```bash
+curl -X POST http://localhost:3000/api/v1/memories/search \
+  -H "Content-Type: application/json" \
+  -d '{ "query": "database preferences", "memoryType": "semantic", "minSimilarity": 0.5 }'
+```
+
+## Why Embeddings?
+
+Keyword search asks: *"do these words match?"* Semantic search asks: *"do these texts
+have similar meaning?"*
+
+```text
+Memory:  "I prefer TypeScript for backend development."
+Query:   "What programming language do I like for backend work?"
+```
+
+The wording is different — no shared phrase, different sentence structure — but the
+meaning is close. An embedding model converts each text into a vector (a list of
+numbers) such that texts with similar meaning end up as nearby vectors. That numeric
+closeness is what makes this relationship computable at all:
+
+```text
+Memory text
+    ↓
+Embedding model
+    ↓
+Vector
+    ↓
+PostgreSQL (pgvector)
+```
+
+## Cosine Similarity
+
+```text
+Each memory is converted into a vector (once, when it's saved).
+The query is converted into another vector (once, per search).
+pgvector calculates how close the two vectors are — cosine similarity.
+
+Higher similarity  →  more semantically related memory
+```
+
+Phase 3 returns that similarity score as-is (0–1, higher is more similar) and ranks by
+it. It is intentionally *not* combined with `importance` or `confidence` yet — blending
+those into a single relevance score is Phase 4's job, not this one.
+
 ## Testing
 
 ```bash
@@ -229,11 +379,17 @@ a real PostgreSQL database (no mocked Prisma), and verify persistence directly a
 the database. Point `DATABASE_URL` at a running Postgres (e.g. `docker compose up -d postgres`
 then `pnpm prisma:deploy`) before running tests.
 
-Memory formation tests never call a real LLM: `tests/memory-formation/fake-llm-provider.ts`
-implements the same `LLMProvider` interface as `OpenAIProvider` with a swappable,
-deterministic response function, injected into the app via `buildApp(env, { llmProvider })`.
-This keeps the suite fast, free, and repeatable while still exercising the full
-extraction → validation → filtering → deduplication → persistence pipeline for real.
+Memory formation and search tests never call a real LLM or embedding API:
+`tests/memory-formation/fake-llm-provider.ts` implements `LLMProvider`, and
+`src/modules/embeddings/fake-embedding.provider.ts` implements `EmbeddingProvider`, both
+injected via `buildApp(env, { llmProvider, embeddingProvider })`. `FakeEmbeddingProvider`
+isn't just a random vector generator — it hashes each word into one of N buckets (the
+classic "hashing trick"), so texts sharing vocabulary end up with genuinely higher cosine
+similarity than unrelated ones. That's what lets tests assert real ranking behavior (e.g.
+a TypeScript-related memory outranking a hiking memory for a backend query) without a
+real model. This keeps the suite fast, free, and repeatable while still exercising the
+full extraction → validation → filtering → deduplication → embedding → persistence →
+search pipeline for real, against a real pgvector database.
 
 ## Development
 
@@ -246,11 +402,12 @@ pnpm build   # type-check and compile to dist/
 
 ## Future Roadmap
 
-Phase 2 intentionally stops at formation — it does not solve retrieval, ranking, or
-memory evolution. Planned future phases:
+Phase 3 intentionally stops at retrieval — it returns raw matched memories, not an
+LLM-generated answer (that's agent integration/RAG, out of scope until Phase 8), and it
+doesn't combine similarity with importance/confidence, rerank, decay, or forget anything.
+Planned future phases:
 
 ```
-Phase 3 — Semantic Retrieval
 Phase 4 — Intelligent Ranking
 Phase 5 — Memory Lifecycle
 Phase 6 — Conflict Resolution + Consolidation

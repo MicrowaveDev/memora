@@ -2,7 +2,7 @@ import { Prisma } from '../../prisma-client.js';
 import { NotFoundError } from '../../common/errors/app-error.js';
 import type { CreateMemoryInput, ListMemoriesQuery, UpdateMemoryInput } from './memory.schema.js';
 import { MemoryRepository } from './memory.repository.js';
-import { fromDbMemoryType, type Memory } from './memory.types.js';
+import { fromDbMemoryType, type MemoryRow } from './memory.types.js';
 
 export interface MemoryDto {
   id: string;
@@ -22,7 +22,7 @@ export interface MemoryListDto {
   offset: number;
 }
 
-const toDto = (memory: Memory): MemoryDto => ({
+const toDto = (memory: MemoryRow): MemoryDto => ({
   id: memory.id,
   memoryType: fromDbMemoryType(memory.memoryType),
   content: memory.content,
@@ -42,6 +42,17 @@ export class MemoryService {
 
   async createMemory(input: CreateMemoryInput): Promise<MemoryDto> {
     const memory = await this.repo.create(input);
+    return toDto(memory);
+  }
+
+  /** Used by the memory formation pipeline for accepted, non-duplicate candidates.
+   * The caller is responsible for generating and validating `embedding` first —
+   * this method only persists it, keeping this service embedding-provider-agnostic. */
+  async createMemoryWithEmbedding(
+    input: CreateMemoryInput,
+    embedding: number[],
+  ): Promise<MemoryDto> {
+    const memory = await this.repo.createWithEmbedding(input, embedding);
     return toDto(memory);
   }
 

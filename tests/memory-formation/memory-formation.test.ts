@@ -3,6 +3,35 @@ import type { FastifyInstance } from 'fastify';
 import { buildTestApp, prisma, resetDb } from '../setup.js';
 import { FakeLLMProvider } from './fake-llm-provider.js';
 import { buildExtractionPrompt } from '../../src/modules/memory-formation/extraction-prompt.js';
+import { FakeEmbeddingProvider } from '../../src/modules/embeddings/fake-embedding.provider.js';
+import type { EmbeddingProvider } from '../../src/modules/embeddings/embedding.provider.js';
+
+const EMBEDDING_DIMENSIONS = 1536;
+
+/** Wraps a FakeEmbeddingProvider so individual tests can inject failures or bad
+ * output, and count calls — mirrors FakeLLMProvider's setResponse() pattern. */
+class ControllableEmbeddingProvider implements EmbeddingProvider {
+  callCount = 0;
+  private readonly fake = new FakeEmbeddingProvider(EMBEDDING_DIMENSIONS);
+  private override: ((texts: string[]) => Promise<number[][]>) | null = null;
+
+  setOverride(fn: ((texts: string[]) => Promise<number[][]>) | null): void {
+    this.override = fn;
+  }
+
+  async embed(text: string): Promise<number[]> {
+    const [vector] = await this.embedBatch([text]);
+    return vector as number[];
+  }
+
+  async embedBatch(texts: string[]): Promise<number[][]> {
+    this.callCount++;
+    if (this.override) {
+      return this.override(texts);
+    }
+    return this.fake.embedBatch(texts);
+  }
+}
 
 const EXTRACT = '/api/v1/memory/extract';
 const EXTRACT_AND_SAVE = '/api/v1/memory/extract-and-save';
@@ -25,10 +54,15 @@ function extractedMemory(overrides: Record<string, unknown> = {}) {
 describe('Memory Formation', () => {
   let app: FastifyInstance;
   let fakeLlm: FakeLLMProvider;
+  let fakeEmbeddings: ControllableEmbeddingProvider;
 
   beforeAll(async () => {
     fakeLlm = new FakeLLMProvider();
-    app = await buildTestApp({ llmProvider: fakeLlm });
+    fakeEmbeddings = new ControllableEmbeddingProvider();
+    app = await buildTestApp({
+      llmProvider: fakeLlm,
+      embeddingProvider: fakeEmbeddings,
+    });
     await app.ready();
   });
 
@@ -40,6 +74,8 @@ describe('Memory Formation', () => {
   beforeEach(async () => {
     await resetDb();
     fakeLlm.setResponse(() => ({ memories: [] }));
+    fakeEmbeddings.setOverride(null);
+    fakeEmbeddings.callCount = 0;
   });
 
   describe('prompt building', () => {
@@ -261,6 +297,77 @@ describe('Memory Formation', () => {
         payload: conversationOf('some conversation content'),
       });
       expect(res.statusCode).toBe(502);
+      expect(await prisma.memory.count()).toBe(0);
+    });
+  });
+
+  describe('embeddings', () => {
+    async function hasEmbedding(id: string): Promise<boolean> {
+      const rows = await prisma.$queryRaw<Array<{ hasEmbedding: boolean }>>`
+        SELECT (embedding IS NOT NULL) AS "hasEmbedding" FROM memories WHERE id = ${id}::uuid
+      `;
+      return rows[0]?.hasEmbedding ?? false;
+    }
+
+    it('gives an accepted memory an embedding', async () => {
+      fakeLlm.setResponse(() => ({ memories: [extractedMemory()] }));
+      const res = await app.inject({
+        method: 'POST',
+        url: EXTRACT_AND_SAVE,
+        payload: conversationOf('I prefer TypeScript for backend development.'),
+      });
+      const { created } = res.json();
+      expect(await hasEmbedding(created[0].id)).toBe(true);
+    });
+
+    it('does not generate another embedding for a duplicate memory', async () => {
+      fakeLlm.setResponse(() => ({
+        memories: [extractedMemory({ content: 'User prefers PostgreSQL.' })],
+      }));
+
+      await app.inject({
+        method: 'POST',
+        url: EXTRACT_AND_SAVE,
+        payload: conversationOf('I prefer PostgreSQL.'),
+      });
+      expect(fakeEmbeddings.callCount).toBe(1);
+
+      await app.inject({
+        method: 'POST',
+        url: EXTRACT_AND_SAVE,
+        payload: conversationOf('I prefer PostgreSQL.'),
+      });
+      expect(fakeEmbeddings.callCount).toBe(1);
+      expect(await prisma.memory.count()).toBe(1);
+    });
+
+    it('does not create a partial memory when embedding generation fails', async () => {
+      fakeLlm.setResponse(() => ({ memories: [extractedMemory()] }));
+      fakeEmbeddings.setOverride(async () => {
+        throw new Error('embedding provider is down');
+      });
+
+      const res = await app.inject({
+        method: 'POST',
+        url: EXTRACT_AND_SAVE,
+        payload: conversationOf('I prefer TypeScript for backend development.'),
+      });
+      expect(res.statusCode).toBe(502);
+      expect(res.json().error.code).toBe('EMBEDDING_GENERATION_FAILED');
+      expect(await prisma.memory.count()).toBe(0);
+    });
+
+    it('rejects an embedding with the wrong number of dimensions', async () => {
+      fakeLlm.setResponse(() => ({ memories: [extractedMemory()] }));
+      fakeEmbeddings.setOverride(async (texts) => texts.map(() => [0.1, 0.2, 0.3]));
+
+      const res = await app.inject({
+        method: 'POST',
+        url: EXTRACT_AND_SAVE,
+        payload: conversationOf('I prefer TypeScript for backend development.'),
+      });
+      expect(res.statusCode).toBe(502);
+      expect(res.json().error.code).toBe('EMBEDDING_DIMENSION_MISMATCH');
       expect(await prisma.memory.count()).toBe(0);
     });
   });

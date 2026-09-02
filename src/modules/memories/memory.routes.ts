@@ -1,9 +1,11 @@
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyPluginAsync } from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import { MemoryController } from './memory.controller.js';
 import { MemoryRepository } from './memory.repository.js';
 import { MemoryService } from './memory.service.js';
+import { MemorySearchService } from './memory-search.service.js';
+import type { EmbeddingProvider } from '../embeddings/embedding.provider.js';
 import {
   createMemorySchema,
   errorResponseSchema,
@@ -11,13 +13,28 @@ import {
   memoryIdParamSchema,
   memoryListResponseSchema,
   memoryResponseSchema,
+  searchMemoriesResponseSchema,
+  searchMemoriesSchema,
   updateMemorySchema,
 } from './memory.schema.js';
 
-export default async function memoryRoutes(app: FastifyInstance) {
+export interface MemoryRouteOptions {
+  embeddingProvider: EmbeddingProvider;
+  embeddingDimensions: number;
+}
+
+const memoryRoutes: FastifyPluginAsync<MemoryRouteOptions> = async (
+  app: FastifyInstance,
+  opts,
+) => {
   const repo = new MemoryRepository(app.prisma);
   const service = new MemoryService(repo);
-  const controller = new MemoryController(service);
+  const searchService = new MemorySearchService(
+    repo,
+    opts.embeddingProvider,
+    opts.embeddingDimensions,
+  );
+  const controller = new MemoryController(service, searchService);
 
   const server = app.withTypeProvider<ZodTypeProvider>();
 
@@ -32,6 +49,20 @@ export default async function memoryRoutes(app: FastifyInstance) {
       },
     },
     handler: controller.create,
+  });
+
+  server.post('/memories/search', {
+    schema: {
+      tags: ['memories'],
+      summary: 'Semantic similarity search over memories',
+      body: searchMemoriesSchema,
+      response: {
+        200: searchMemoriesResponseSchema,
+        400: errorResponseSchema,
+        502: errorResponseSchema,
+      },
+    },
+    handler: controller.search,
   });
 
   server.get('/memories/:id', {
@@ -85,4 +116,6 @@ export default async function memoryRoutes(app: FastifyInstance) {
     },
     handler: controller.remove,
   });
-}
+};
+
+export default memoryRoutes;

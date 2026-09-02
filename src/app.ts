@@ -16,9 +16,12 @@ import memoryRoutes from './modules/memories/memory.routes.js';
 import memoryFormationRoutes from './modules/memory-formation/memory-formation.routes.js';
 import { OpenAIProvider } from './modules/memory-formation/openai-provider.js';
 import type { LLMProvider } from './modules/memory-formation/llm-provider.js';
+import { OpenAIEmbeddingProvider } from './modules/embeddings/openai-embedding.provider.js';
+import type { EmbeddingProvider } from './modules/embeddings/embedding.provider.js';
 
 export interface BuildAppDeps {
   llmProvider?: LLMProvider;
+  embeddingProvider?: EmbeddingProvider;
 }
 
 export async function buildApp(env: Env, deps: BuildAppDeps = {}) {
@@ -77,10 +80,23 @@ export async function buildApp(env: Env, deps: BuildAppDeps = {}) {
 
   const llmProvider =
     deps.llmProvider ?? new OpenAIProvider({ apiKey: env.LLM_API_KEY, model: env.LLM_MODEL });
+  const embeddingProvider =
+    deps.embeddingProvider ??
+    new OpenAIEmbeddingProvider({ apiKey: env.EMBEDDING_API_KEY, model: env.EMBEDDING_MODEL });
+  const embeddingDimensions = env.EMBEDDING_DIMENSIONS;
 
   await app.register(healthRoutes);
-  await app.register(memoryRoutes, { prefix: '/api/v1' });
-  await app.register(memoryFormationRoutes, { prefix: '/api/v1/memory', llmProvider });
+  await app.register(memoryRoutes, {
+    prefix: '/api/v1',
+    embeddingProvider,
+    embeddingDimensions,
+  });
+  await app.register(memoryFormationRoutes, {
+    prefix: '/api/v1/memory',
+    llmProvider,
+    embeddingProvider,
+    embeddingDimensions,
+  });
 
   return app;
 }

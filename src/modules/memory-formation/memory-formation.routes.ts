@@ -7,6 +7,7 @@ import { MemoryFormationController } from './memory-formation.controller.js';
 import { MemoryFormationService } from './memory-formation.service.js';
 import { MemoryExtractor } from './memory-extractor.js';
 import type { LLMProvider } from './llm-provider.js';
+import type { EmbeddingProvider } from '../embeddings/embedding.provider.js';
 import {
   conversationInputSchema,
   extractAndSaveResponseSchema,
@@ -15,6 +16,8 @@ import {
 
 export interface MemoryFormationRouteOptions {
   llmProvider: LLMProvider;
+  embeddingProvider: EmbeddingProvider;
+  embeddingDimensions: number;
 }
 
 const memoryFormationRoutes: FastifyPluginAsync<MemoryFormationRouteOptions> = async (
@@ -23,7 +26,12 @@ const memoryFormationRoutes: FastifyPluginAsync<MemoryFormationRouteOptions> = a
 ) => {
   const extractor = new MemoryExtractor(opts.llmProvider);
   const memoryService = new MemoryService(new MemoryRepository(app.prisma));
-  const formationService = new MemoryFormationService(extractor, memoryService);
+  const formationService = new MemoryFormationService(
+    extractor,
+    memoryService,
+    opts.embeddingProvider,
+    opts.embeddingDimensions,
+  );
   const controller = new MemoryFormationController(formationService);
 
   const server = app.withTypeProvider<ZodTypeProvider>();

@@ -1,4 +1,6 @@
-import { MemoryExtractionError } from '../../common/errors/app-error.js';
+import { EmbeddingGenerationError, MemoryExtractionError } from '../../common/errors/app-error.js';
+import { assertValidEmbedding } from '../embeddings/embedding.types.js';
+import type { EmbeddingProvider } from '../embeddings/embedding.provider.js';
 import type { MemoryService } from '../memories/memory.service.js';
 import type { ConversationMessage, ExtractedMemory } from './extraction.schema.js';
 import type { MemoryExtractor } from './memory-extractor.js';
@@ -21,6 +23,8 @@ export class MemoryFormationService {
   constructor(
     private readonly extractor: MemoryExtractor,
     private readonly memoryService: MemoryService,
+    private readonly embeddingProvider: EmbeddingProvider,
+    private readonly embeddingDimensions: number,
   ) {}
 
   async extractCandidates(conversation: ConversationMessage[]): Promise<ExtractedMemory[]> {
@@ -37,27 +41,58 @@ export class MemoryFormationService {
     const candidates = await this.extractCandidates(conversation);
 
     const result: ExtractAndSaveResult = { created: [], skipped: [] };
-    const savedThisBatch = new Set<string>();
+    const survivors: ExtractedMemory[] = [];
+    const seenThisBatch = new Set<string>();
 
     for (const candidate of candidates) {
       const normalized = normalizeContent(candidate.content);
 
-      if (savedThisBatch.has(normalized) || (await this.hasExistingDuplicate(candidate, normalized))) {
+      if (seenThisBatch.has(normalized) || (await this.hasExistingDuplicate(candidate, normalized))) {
         result.skipped.push({ content: candidate.content, reason: 'duplicate' });
         continue;
       }
 
-      const memory = await this.memoryService.createMemory({
-        memoryType: candidate.memoryType,
-        content: candidate.content,
-        importance: candidate.importance,
-        confidence: candidate.confidence,
-      });
+      survivors.push(candidate);
+      seenThisBatch.add(normalized);
+    }
+
+    // Embeddings for the whole surviving batch are generated and validated
+    // before anything is persisted, so a failure here leaves zero partial writes.
+    const embeddings = await this.embedCandidates(survivors);
+
+    for (let i = 0; i < survivors.length; i++) {
+      const candidate = survivors[i] as ExtractedMemory;
+      const memory = await this.memoryService.createMemoryWithEmbedding(
+        {
+          memoryType: candidate.memoryType,
+          content: candidate.content,
+          importance: candidate.importance,
+          confidence: candidate.confidence,
+        },
+        embeddings[i] as number[],
+      );
       result.created.push(memory);
-      savedThisBatch.add(normalized);
     }
 
     return result;
+  }
+
+  private async embedCandidates(candidates: ExtractedMemory[]): Promise<number[][]> {
+    if (candidates.length === 0) {
+      return [];
+    }
+
+    let vectors: number[][];
+    try {
+      vectors = await this.embeddingProvider.embedBatch(candidates.map((c) => c.content));
+    } catch {
+      throw new EmbeddingGenerationError();
+    }
+
+    for (const vector of vectors) {
+      assertValidEmbedding(vector, this.embeddingDimensions);
+    }
+    return vectors;
   }
 
   private async hasExistingDuplicate(

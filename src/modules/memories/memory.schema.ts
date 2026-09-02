@@ -58,6 +58,22 @@ export const memoryListResponseSchema = z.object({
   offset: z.number().int(),
 });
 
+export const searchMemoriesSchema = z.object({
+  query: z.string().trim().min(1, 'query must not be empty or whitespace-only'),
+  limit: z.number().int().min(1).max(50).default(5),
+  memoryType: memoryTypeSchema.optional(),
+  minSimilarity: z.number().min(0).max(1).optional(),
+});
+
+export const memorySearchResultSchema = memoryResponseSchema.extend({
+  similarity: z.number(),
+});
+
+export const searchMemoriesResponseSchema = z.object({
+  query: z.string(),
+  memories: z.array(memorySearchResultSchema),
+});
+
 export const errorResponseSchema = z.object({
   error: z.object({
     code: z.string(),
@@ -68,3 +84,4 @@ export const errorResponseSchema = z.object({
 export type CreateMemoryInput = z.infer<typeof createMemorySchema>;
 export type UpdateMemoryInput = z.infer<typeof updateMemorySchema>;
 export type ListMemoriesQuery = z.infer<typeof listMemoriesQuerySchema>;
+export type SearchMemoriesInput = z.infer<typeof searchMemoriesSchema>;
