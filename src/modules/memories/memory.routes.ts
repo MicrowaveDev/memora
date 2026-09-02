@@ -6,6 +6,7 @@ import { MemoryRepository } from './memory.repository.js';
 import { MemoryService } from './memory.service.js';
 import { MemorySearchService } from './memory-search.service.js';
 import type { EmbeddingProvider } from '../embeddings/embedding.provider.js';
+import type { MemoryRankingWeights } from './ranking/ranking.types.js';
 import {
   createMemorySchema,
   errorResponseSchema,
@@ -21,6 +22,9 @@ import {
 export interface MemoryRouteOptions {
   embeddingProvider: EmbeddingProvider;
   embeddingDimensions: number;
+  rankingWeights: MemoryRankingWeights;
+  candidateLimit: number;
+  recencyDecayDays: number;
 }
 
 const memoryRoutes: FastifyPluginAsync<MemoryRouteOptions> = async (
@@ -33,6 +37,9 @@ const memoryRoutes: FastifyPluginAsync<MemoryRouteOptions> = async (
     repo,
     opts.embeddingProvider,
     opts.embeddingDimensions,
+    opts.rankingWeights,
+    opts.candidateLimit,
+    opts.recencyDecayDays,
   );
   const controller = new MemoryController(service, searchService);
 

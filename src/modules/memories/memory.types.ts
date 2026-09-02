@@ -27,3 +27,7 @@ export interface MemoryRow {
 export interface MemorySearchRow extends MemoryRow {
   similarity: number;
 }
+
+export interface KeywordCandidateRow extends MemoryRow {
+  keywordScore: number;
+}

@@ -6,14 +6,29 @@ formation, retrieval, lifecycle management, consolidation and reflection.
 
 ## Current Phase
 
-**Phase 3 — Semantic Memory Retrieval**
+**Phase 4 — Intelligent Memory Retrieval**
 
-Phase 3 adds semantic search on top of Phase 2's formation pipeline. Every memory
-accepted by `/memory/extract-and-save` is now embedded and stored as a vector alongside
-its text. A new endpoint, `POST /api/v1/memories/search`, embeds a natural-language query
-and uses PostgreSQL + pgvector to find the memories whose *meaning* is closest to it —
-even when the wording is completely different. Phase 1's CRUD API and Phase 2's formation
-API are unchanged.
+Phase 4 turns Phase 3's pure vector search into **hybrid retrieval with deterministic
+reranking**. `POST /api/v1/memories/search` now retrieves candidates two ways in
+parallel — pgvector semantic similarity *and* PostgreSQL full-text keyword search —
+merges them, and ranks the result with a transparent weighted formula over five signals:
+semantic relevance, keyword relevance, importance, confidence, and recency. No LLM and no
+external reranking model is involved in ranking — it's plain, explainable application
+logic. Phases 1–3's APIs are unchanged.
+
+## The Three Questions
+
+This is the core architectural idea behind Memora, worth stating explicitly:
+
+| Concern | Question it answers | Uses |
+| --- | --- | --- |
+| **Memory Formation** (Phase 2) | *"What should we remember?"* | LLM, extraction, classification, importance, confidence |
+| **Semantic Retrieval** (Phase 3) | *"Which memories are semantically related?"* | Embeddings, pgvector |
+| **Intelligent Ranking** (Phase 4) | *"Which relevant memories should come first?"* | Semantic relevance, keyword relevance, importance, confidence, recency |
+
+Each is a separate concern, owned by a separate part of the codebase, and none of them
+call an LLM to do the others' job — formation never ranks, ranking never re-extracts or
+re-judges what a memory means.
 
 ## Architecture
 
@@ -67,15 +82,49 @@ PostgreSQL (pgvector column)  →  pgvector cosine similarity search
                                  Top-K memories + similarity
 ```
 
+**Phase 4 — hybrid retrieval + ranking** (retrieval and ranking are deliberately separate)
+
+```
+                          Query
+                            ↓
+                   ┌────────┴────────┐
+                   ↓                 ↓
+            Semantic Search    Keyword Search
+          (pgvector, top-N)  (Postgres FTS, top-N)
+                   ↓                 ↓
+                   └────────┬────────┘
+                             ↓
+                  Merge candidates by id
+                  (dedup; 0 for the signal a
+                   candidate didn't match on)
+                             ↓
+                Normalize keyword scores (min-max
+                 over this candidate set; semantic
+                       is already ~0-1)
+                             ↓
+              For each candidate, compute features:
+           semantic, keyword, importance, confidence,
+                  recency — then weighted-sum them
+                             ↓
+          Sort: score desc, importance desc,
+                createdAt desc, id asc
+                             ↓
+                     Top-K (+ minScore filter)
+```
+
 Each layer has one job: routes parse HTTP and call the controller, the controller adapts
 HTTP to the service, the service holds business logic, and the repository is the only
-place that talks to Prisma/SQL. The memory formation pipeline and the new
-`MemorySearchService` both *call* the Memory Repository to persist or query — neither the
-LLM nor the embedding model ever writes to the database directly. They only produce
-candidates/vectors; the application decides what to do with them. Search does not depend
-on the LLM at all — it only needs the embedding provider and pgvector, so it keeps
-working even if `LLM_API_KEY` is never configured. This keeps future phases (ranking,
-lifecycle, consolidation) addable as new services without touching the API layer.
+place that talks to Prisma/SQL. The memory formation pipeline and `MemorySearchService`
+both *call* the Memory Repository to retrieve or persist — neither the LLM nor the
+embedding model ever writes to the database directly. **Retrieval and ranking are
+separate steps, not one query**: `MemoryRepository` does exactly two SQL queries per
+search (one semantic, one keyword — see "Avoiding N+1" below), returning full memory rows
+so no per-candidate follow-up queries are needed; everything after that (merging,
+normalizing, scoring, sorting) is plain, unit-tested TypeScript in
+[ranking/](src/modules/memories/ranking/), which knows nothing about SQL. Search does not
+depend on the LLM at all — it only needs the embedding provider and Postgres, so it keeps
+working even if `LLM_API_KEY` is never configured. This keeps future phases (lifecycle,
+consolidation) addable as new services without touching the API layer.
 
 ## Features
 
@@ -120,6 +169,25 @@ lifecycle, consolidation) addable as new services without touching the API layer
 - Clean `EMBEDDING_GENERATION_FAILED` / `EMBEDDING_DIMENSION_MISMATCH` /
   `VECTOR_SEARCH_FAILED` errors — no raw provider or database internals leak to clients
 
+**Phase 4 — hybrid retrieval + ranking**
+- `POST /api/v1/memories/search` now runs semantic (pgvector) and keyword (PostgreSQL
+  full-text) retrieval in parallel, merges the results by memory id, and reranks with a
+  weighted, fully deterministic formula — no LLM, no external reranker
+- Five ranking signals, each normalized to 0–1: semantic relevance, keyword relevance,
+  importance, confidence, and recency (`recencyScore = exp(-ageInDays / decayDays)` — a
+  ranking input only, not memory lifecycle/decay, which is Phase 5)
+- Configurable, validated weights (`MEMORY_*_WEIGHT` env vars, must sum to ~1.0, checked
+  at startup) and candidate pool size (`MEMORY_CANDIDATE_LIMIT`)
+- `minScore` (Phase 4: filters the final blended score) alongside the existing
+  `minSimilarity` (Phase 3: filters raw semantic similarity before ranking) — kept both
+  for backward compatibility, documented as distinct
+- Optional `includeScores` returns a full `scoreBreakdown` per result — every ranking
+  decision is inspectable, not a black box
+- Deterministic tie-breaking (score → importance → createdAt → id) for stable pagination
+- Ranking logic (`rankMemories`, `calculateFinalScore`, candidate merging, normalization,
+  recency) lives in plain TypeScript with its own unit tests, independent of the HTTP/DB
+  layers — see [ranking/](src/modules/memories/ranking/)
+
 ## Tech Stack
 
 - **Fastify** — fast, low-overhead HTTP server with a first-class plugin/schema system
@@ -129,10 +197,12 @@ lifecycle, consolidation) addable as new services without touching the API layer
 - **Zod** — single source of truth for request validation, reused for both runtime
   checks and OpenAPI schema generation (via `fastify-type-provider-zod`); also validates
   raw LLM output before it's trusted as a candidate memory
-- **PostgreSQL + pgvector** — one database for both memory records and their embeddings.
-  We didn't add a separate vector database: PostgreSQL already stores the application's
-  memory records, and pgvector lets it also perform vector similarity search, so there's
-  one less moving part to run and operate
+- **PostgreSQL + pgvector + full-text search** — one database for memory records,
+  embeddings, *and* keyword search. We didn't add a separate vector database or a search
+  engine (Elasticsearch/OpenSearch/etc.): PostgreSQL already stores the application's
+  memory records, pgvector adds vector similarity search, and built-in `tsvector`/`ts_rank`
+  full-text search covers lexical/keyword search — one database, one less moving part to
+  run and operate
 - **Vitest** — fast test runner, used here for integration tests against a real database;
   LLM and embedding calls are tested against deterministic `FakeLLMProvider` /
   `FakeEmbeddingProvider` implementations, never a real API
@@ -220,6 +290,35 @@ When the table grows enough for this to matter, add:
 CREATE INDEX ON memories USING hnsw (embedding vector_cosine_ops);
 ```
 
+### Full-text keyword search
+
+Keyword retrieval (Phase 4) uses PostgreSQL's built-in full-text search —
+`to_tsvector('english', content) @@ plainto_tsquery('english', $query)`, ranked with
+`ts_rank(...)` — over `memory.content` only (not metadata; kept deliberately simple).
+Unlike the pgvector index above, the `add_fulltext_search_index` migration **does** add a
+`GIN` index on the same `to_tsvector(...)` expression immediately, because — unlike an
+approximate vector index — a GIN full-text index is exact (no recall trade-off to weigh),
+so there's no reason to defer it.
+
+### Ranking configuration
+
+Hybrid search ranking is controlled by `.env` (see `.env.example`): five
+`MEMORY_*_WEIGHT` values (must sum to ~1.0, or the app refuses to start — see
+`src/config/env.ts`), `MEMORY_CANDIDATE_LIMIT` (how many candidates each retrieval
+strategy pulls before merging/ranking — default 20, comfortably larger than the typical
+requested `limit` so ranking has real signal to work with), and
+`MEMORY_RECENCY_DECAY_DAYS` (default 30 — how quickly the recency signal fades).
+
+### Avoiding N+1
+
+A search does exactly **two** SQL queries, regardless of how many candidates come back:
+one for semantic candidates, one for keyword candidates — each already returning full
+memory rows (id, content, importance, confidence, metadata, timestamps, plus that
+query's own score), not just ids. There's no third step that loops over candidate ids
+fetching each memory individually; merging, normalizing, and ranking all happen against
+the rows already in hand, in [candidate-merge.ts](src/modules/memories/ranking/candidate-merge.ts)
+and [memory-ranker.ts](src/modules/memories/ranking/memory-ranker.ts).
+
 ### Backfilling embeddings
 
 Memories created before Phase 3, or through the plain `POST /api/v1/memories` endpoint
@@ -306,7 +405,7 @@ curl -X POST http://localhost:3000/api/v1/memory/extract-and-save \
   }'
 ```
 
-**Semantic search over stored memories**
+**Hybrid search over stored memories**
 
 ```bash
 curl -X POST http://localhost:3000/api/v1/memories/search \
@@ -319,53 +418,108 @@ curl -X POST http://localhost:3000/api/v1/memories/search \
 
 If you previously stored *"The user prefers TypeScript for backend development."* via
 `/memory/extract-and-save`, this query retrieves it even though it shares almost no
-words with the memory's text — see "Why Embeddings?" below. Add `"memoryType"` to filter
-by type, or `"minSimilarity"` (0–1) to drop weak matches:
+words with the memory's text — see "Why Hybrid Retrieval?" below. A query that instead
+uses the exact term (e.g. `"query": "TypeScript"`) leans on the keyword signal instead.
+Add `"memoryType"` to filter by type, `"minSimilarity"` (0–1) to pre-filter on raw
+semantic similarity, or `"minScore"` (0–1) to filter on the final blended score:
 
 ```bash
 curl -X POST http://localhost:3000/api/v1/memories/search \
   -H "Content-Type: application/json" \
-  -d '{ "query": "database preferences", "memoryType": "semantic", "minSimilarity": 0.5 }'
+  -d '{ "query": "database preferences", "memoryType": "semantic", "minScore": 0.5 }'
 ```
 
-## Why Embeddings?
+Add `"includeScores": true` to see exactly why each memory ranked where it did:
 
-Keyword search asks: *"do these words match?"* Semantic search asks: *"do these texts
-have similar meaning?"*
+```bash
+curl -X POST http://localhost:3000/api/v1/memories/search \
+  -H "Content-Type: application/json" \
+  -d '{ "query": "backend language", "includeScores": true }'
+```
+
+```json
+{
+  "query": "backend language",
+  "memories": [
+    {
+      "id": "...",
+      "memoryType": "semantic",
+      "content": "The user prefers TypeScript for backend development.",
+      "importance": 0.9,
+      "confidence": 0.98,
+      "similarity": 0.43,
+      "score": 0.55,
+      "scoreBreakdown": {
+        "semantic": 0.43,
+        "keyword": 0,
+        "importance": 0.9,
+        "confidence": 0.98,
+        "recency": 1.0
+      },
+      "createdAt": "...",
+      "updatedAt": "..."
+    }
+  ]
+}
+```
+
+## Why Hybrid Retrieval?
+
+Vector similarity alone has a real weakness: exact terminology. If a memory says *"The
+user prefers TypeScript for backend development"* and the query is just *"TypeScript"*,
+a keyword match is more precise and more confident than a semantic approximation. But
+pure keyword search has the opposite weakness — it asks *"do these words match?"*, not
+*"do these texts mean the same thing?"*, so a paraphrased query with no shared words
+(*"What programming language does the user prefer for backend work?"*) would miss the
+memory entirely. Neither signal alone is enough:
 
 ```text
-Memory:  "I prefer TypeScript for backend development."
-Query:   "What programming language do I like for backend work?"
+Vector similarity:
+"What programming language does the user prefer?"  →  semantic similarity
+
+Keyword search:
+"TypeScript"  →  exact lexical signal
 ```
 
-The wording is different — no shared phrase, different sentence structure — but the
-meaning is close. An embedding model converts each text into a vector (a list of
-numbers) such that texts with similar meaning end up as nearby vectors. That numeric
-closeness is what makes this relationship computable at all:
+So Phase 4 runs both and combines them, along with three more signals that have nothing
+to do with the query's wording at all:
+
+| Retrieval / signal | What it captures |
+| --- | --- |
+| Keyword search | Exact/lexical terminology |
+| Semantic search | Meaning similarity |
+| Importance | Memory significance (from Phase 2) |
+| Confidence | Reliability of the memory (from Phase 2) |
+| Recency | Temporal relevance — newer memories rank slightly higher, all else equal |
+| Hybrid ranking | All of the above, combined |
+
+An embedding model converts text into a vector (a list of numbers) such that texts with
+similar *meaning* end up as nearby vectors — that's what makes "semantic similarity"
+computable at all. Cosine similarity is how pgvector measures that closeness: higher
+similarity means a more semantically related memory. None of this changed from Phase 3;
+what Phase 4 changes is that this is now one signal among five, not the only one.
+
+### End-to-end flow
 
 ```text
-Memory text
+User query
     ↓
-Embedding model
+"What backend language does the user prefer?"
     ↓
-Vector
+Embedding                              (query → vector)
     ↓
-PostgreSQL (pgvector)
+Semantic candidates (pgvector)  +  Keyword candidates (PostgreSQL FTS)
+    ↓
+Merge candidates by id (dedup; 0 for whichever signal a candidate didn't match on)
+    ↓
+Calculate per-candidate features: semantic, keyword, importance, confidence, recency
+    ↓
+Weighted score = Σ (weight × normalized signal)
+    ↓
+Sort (score → importance → createdAt → id), apply minScore
+    ↓
+Top-K memories (+ optional scoreBreakdown)
 ```
-
-## Cosine Similarity
-
-```text
-Each memory is converted into a vector (once, when it's saved).
-The query is converted into another vector (once, per search).
-pgvector calculates how close the two vectors are — cosine similarity.
-
-Higher similarity  →  more semantically related memory
-```
-
-Phase 3 returns that similarity score as-is (0–1, higher is more similar) and ranks by
-it. It is intentionally *not* combined with `importance` or `confidence` yet — blending
-those into a single relevance score is Phase 4's job, not this one.
 
 ## Testing
 
@@ -391,6 +545,15 @@ real model. This keeps the suite fast, free, and repeatable while still exercisi
 full extraction → validation → filtering → deduplication → embedding → persistence →
 search pipeline for real, against a real pgvector database.
 
+The ranking logic itself ([ranking/](src/modules/memories/ranking/)) additionally has
+plain unit tests with no HTTP layer, no database, and no fakes at all — `rankMemories`
+and `calculateFinalScore` are pure functions, tested directly against hand-constructed
+candidates and known weights (including the exact worked example from this README's
+scoring formula), plus deterministic tie-breaking and min-max normalization edge cases
+(empty input, all-equal scores). This is deliberate: the ranking formula being pure and
+independently testable is what makes it possible to state, with certainty, "given these
+inputs, this is the score" — not something you can claim about an LLM reranker.
+
 ## Development
 
 ```bash
@@ -402,13 +565,13 @@ pnpm build   # type-check and compile to dist/
 
 ## Future Roadmap
 
-Phase 3 intentionally stops at retrieval — it returns raw matched memories, not an
-LLM-generated answer (that's agent integration/RAG, out of scope until Phase 8), and it
-doesn't combine similarity with importance/confidence, rerank, decay, or forget anything.
-Planned future phases:
+Phase 4 intentionally stops at ranking already-stored memories — it doesn't decide when a
+memory should stop mattering. The recency *signal* here (a ranking input) is deliberately
+not memory lifecycle *decay* (removing, archiving, or discounting a memory over time) —
+that's Phase 5. Phase 4 also still returns raw ranked memories, not an LLM-generated
+answer (that's agent integration/RAG, out of scope until Phase 8). Planned future phases:
 
 ```
-Phase 4 — Intelligent Ranking
 Phase 5 — Memory Lifecycle
 Phase 6 — Conflict Resolution + Consolidation
 Phase 7 — Memory Graph + Reflection

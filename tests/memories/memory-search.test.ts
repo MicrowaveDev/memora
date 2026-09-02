@@ -7,6 +7,7 @@ import { FakeEmbeddingProvider } from '../../src/modules/embeddings/fake-embeddi
 const EMBEDDING_DIMENSIONS = 1536;
 const SEARCH = '/api/v1/memories/search';
 const EXTRACT_AND_SAVE = '/api/v1/memory/extract-and-save';
+const MEMORIES = '/api/v1/memories';
 
 const FIXTURES = {
   typescript: {
@@ -32,7 +33,7 @@ const FIXTURES = {
   },
 };
 
-describe('Semantic memory search', () => {
+describe('Hybrid memory search', () => {
   let app: FastifyInstance;
   let fakeLlm: FakeLLMProvider;
 
@@ -54,7 +55,7 @@ describe('Semantic memory search', () => {
     await resetDb();
   });
 
-  async function seed(...memories: Array<(typeof FIXTURES)[keyof typeof FIXTURES]>) {
+  async function seedEmbedded(...memories: Array<(typeof FIXTURES)[keyof typeof FIXTURES]>) {
     fakeLlm.setResponse(() => ({ memories }));
     const res = await app.inject({
       method: 'POST',
@@ -64,8 +65,17 @@ describe('Semantic memory search', () => {
     return res.json().created as Array<{ id: string }>;
   }
 
+  async function createPlain(memoryType: string, content: string, overrides: Record<string, unknown> = {}) {
+    const res = await app.inject({
+      method: 'POST',
+      url: MEMORIES,
+      payload: { memoryType, content, ...overrides },
+    });
+    return res.json() as { id: string };
+  }
+
   it('ranks the topically related memory above unrelated ones', async () => {
-    await seed(FIXTURES.typescript, FIXTURES.hiking, FIXTURES.migration);
+    await seedEmbedded(FIXTURES.typescript, FIXTURES.hiking, FIXTURES.migration);
 
     const res = await app.inject({
       method: 'POST',
@@ -77,11 +87,11 @@ describe('Semantic memory search', () => {
     const body = res.json();
     expect(body.query).toBe('What programming language does the user like for backend work?');
     expect(body.memories[0].content).toBe(FIXTURES.typescript.content);
-    expect(body.memories[0].similarity).toBeGreaterThan(body.memories[1].similarity);
+    expect(body.memories[0].score).toBeGreaterThan(body.memories[1].score);
   });
 
   it('retrieves the hiking memory for a weekend-activity query', async () => {
-    await seed(FIXTURES.typescript, FIXTURES.hiking, FIXTURES.migration);
+    await seedEmbedded(FIXTURES.typescript, FIXTURES.hiking, FIXTURES.migration);
 
     const res = await app.inject({
       method: 'POST',
@@ -93,7 +103,7 @@ describe('Semantic memory search', () => {
   });
 
   it('filters results by memoryType', async () => {
-    await seed(FIXTURES.typescript, FIXTURES.hiking, FIXTURES.migration);
+    await seedEmbedded(FIXTURES.typescript, FIXTURES.hiking, FIXTURES.migration);
 
     const res = await app.inject({
       method: 'POST',
@@ -107,7 +117,7 @@ describe('Semantic memory search', () => {
   });
 
   it('respects the limit parameter', async () => {
-    await seed(FIXTURES.typescript, FIXTURES.hiking, FIXTURES.migration);
+    await seedEmbedded(FIXTURES.typescript, FIXTURES.hiking, FIXTURES.migration);
 
     const res = await app.inject({
       method: 'POST',
@@ -118,8 +128,8 @@ describe('Semantic memory search', () => {
     expect(res.json().memories).toHaveLength(1);
   });
 
-  it('excludes results below minSimilarity', async () => {
-    await seed(FIXTURES.typescript, FIXTURES.hiking, FIXTURES.migration);
+  it('excludes results below minSimilarity (Phase 3, applied to the semantic signal)', async () => {
+    await seedEmbedded(FIXTURES.typescript, FIXTURES.hiking, FIXTURES.migration);
 
     const res = await app.inject({
       method: 'POST',
@@ -127,6 +137,22 @@ describe('Semantic memory search', () => {
       payload: {
         query: 'completely unrelated gibberish about spacecraft engines',
         minSimilarity: 0.99,
+      },
+    });
+
+    expect(res.statusCode).toBe(200);
+    expect(res.json().memories).toEqual([]);
+  });
+
+  it('excludes results below minScore (Phase 4, applied to the final hybrid score)', async () => {
+    await seedEmbedded(FIXTURES.typescript, FIXTURES.hiking, FIXTURES.migration);
+
+    const res = await app.inject({
+      method: 'POST',
+      url: SEARCH,
+      payload: {
+        query: 'completely unrelated gibberish about spacecraft engines',
+        minScore: 0.99,
       },
     });
 
@@ -145,22 +171,187 @@ describe('Semantic memory search', () => {
     expect(res.json().memories).toEqual([]);
   });
 
-  it('never returns memories without an embedding, and does not crash', async () => {
-    const manual = await app.inject({
-      method: 'POST',
-      url: '/api/v1/memories',
-      payload: { memoryType: 'semantic', content: 'A manually created memory with no embedding.' },
-    });
-    expect(manual.statusCode).toBe(201);
+  it('does not crash on memories without an embedding, and can still find them by keyword', async () => {
+    const manual = await createPlain('semantic', 'A manually created memory with no embedding.');
 
     const res = await app.inject({
       method: 'POST',
       url: SEARCH,
-      payload: { query: 'A manually created memory with no embedding.' },
+      payload: { query: 'A manually created memory with no embedding.', includeScores: true },
     });
 
     expect(res.statusCode).toBe(200);
-    expect(res.json().memories).toEqual([]);
+    const body = res.json();
+    // No embedding -> excluded from the semantic candidate pool, but full-text
+    // search on `content` doesn't need one, so it's still findable.
+    expect(body.memories[0].id).toBe(manual.id);
+    expect(body.memories[0].similarity).toBe(0);
+    expect(body.memories[0].scoreBreakdown.semantic).toBe(0);
+    expect(body.memories[0].scoreBreakdown.keyword).toBeGreaterThan(0);
+  });
+
+  describe('ranking signals', () => {
+    it('scenario 1 — an exact keyword match contributes a strong keyword score', async () => {
+      await createPlain('semantic', 'The user prefers TypeScript for backend development.');
+      await createPlain('semantic', 'The user enjoys hiking on weekends.');
+
+      const res = await app.inject({
+        method: 'POST',
+        url: SEARCH,
+        payload: { query: 'TypeScript', includeScores: true },
+      });
+
+      const body = res.json();
+      expect(body.memories[0].content).toBe('The user prefers TypeScript for backend development.');
+      expect(body.memories[0].scoreBreakdown.keyword).toBe(1);
+    });
+
+    it('scenario 2 — a paraphrased query contributes semantic score without a keyword match', async () => {
+      await seedEmbedded(FIXTURES.typescript);
+
+      const res = await app.inject({
+        method: 'POST',
+        url: SEARCH,
+        payload: {
+          query: 'What programming language does the user like for backend work?',
+          includeScores: true,
+        },
+      });
+
+      const body = res.json();
+      expect(body.memories[0].scoreBreakdown.semantic).toBeGreaterThan(0);
+      expect(body.memories[0].scoreBreakdown.keyword).toBe(0);
+    });
+
+    it('scenario 4 — importance affects ranking between similarly relevant memories', async () => {
+      await createPlain('semantic', 'The user prefers Rust for systems programming.', {
+        importance: 0.95,
+        confidence: 0.9,
+      });
+      await createPlain('semantic', 'The user prefers Rust for systems programming.', {
+        importance: 0.2,
+        confidence: 0.9,
+      });
+
+      const res = await app.inject({
+        method: 'POST',
+        url: SEARCH,
+        payload: { query: 'Rust systems programming' },
+      });
+
+      const body = res.json();
+      expect(body.memories).toHaveLength(2);
+      expect(body.memories[0].importance).toBe(0.95);
+      expect(body.memories[1].importance).toBe(0.2);
+    });
+
+    it('scenario 5 — confidence affects ranking between similarly relevant memories', async () => {
+      await createPlain('semantic', 'The user prefers Zig for embedded programming.', {
+        importance: 0.6,
+        confidence: 0.95,
+      });
+      await createPlain('semantic', 'The user prefers Zig for embedded programming.', {
+        importance: 0.6,
+        confidence: 0.4,
+      });
+
+      const res = await app.inject({
+        method: 'POST',
+        url: SEARCH,
+        payload: { query: 'Zig embedded programming' },
+      });
+
+      const body = res.json();
+      expect(body.memories).toHaveLength(2);
+      expect(body.memories[0].confidence).toBe(0.95);
+      expect(body.memories[1].confidence).toBe(0.4);
+    });
+
+    it('scenario 6 — recency affects ranking between similarly relevant memories', async () => {
+      const recent = await createPlain('semantic', 'The user prefers Kotlin for Android development.', {
+        importance: 0.6,
+        confidence: 0.9,
+      });
+      const old = await createPlain('semantic', 'The user prefers Kotlin for Android development.', {
+        importance: 0.6,
+        confidence: 0.9,
+      });
+      await prisma.$executeRaw`UPDATE memories SET created_at = NOW() - INTERVAL '200 days' WHERE id = ${old.id}::uuid`;
+
+      const res = await app.inject({
+        method: 'POST',
+        url: SEARCH,
+        payload: { query: 'Kotlin Android development' },
+      });
+
+      const body = res.json();
+      expect(body.memories).toHaveLength(2);
+      expect(body.memories[0].id).toBe(recent.id);
+      expect(body.memories[1].id).toBe(old.id);
+    });
+
+    it('scenario 7 — merges semantic-only, keyword-only, and both-signal candidates without duplicates', async () => {
+      const query = 'container orchestration platform';
+
+      const both = (
+        await seedEmbedded({
+          memoryType: 'semantic',
+          content: 'The user uses a container orchestration platform daily.',
+          importance: 0.6,
+          confidence: 0.9,
+          reason: 'stated',
+        })
+      )[0] as { id: string };
+
+      // No embedding at all -> structurally guaranteed absent from semantic candidates.
+      const keywordOnly = await createPlain(
+        'semantic',
+        'The team migrated their platform to a new container orchestration system.',
+      );
+
+      // Shares only "platform" with the query (one of three AND-ed lexemes), so
+      // plainto_tsquery's required container & orchestration terms are missing
+      // -> structurally guaranteed absent from keyword candidates. Embedded, so
+      // the shared word still gives it a non-zero fake-embedding similarity.
+      const semanticOnly = (
+        await seedEmbedded({
+          memoryType: 'semantic',
+          content: 'The user prefers a lightweight platform for scripting.',
+          importance: 0.6,
+          confidence: 0.9,
+          reason: 'stated',
+        })
+      )[0] as { id: string };
+
+      const res = await app.inject({
+        method: 'POST',
+        url: SEARCH,
+        payload: { query, limit: 10, includeScores: true },
+      });
+
+      const body = res.json();
+      const ids = body.memories.map((m: { id: string }) => m.id);
+
+      expect(ids).toContain(both.id);
+      expect(ids).toContain(keywordOnly.id);
+      expect(ids).toContain(semanticOnly.id);
+      expect(ids.filter((id: string) => id === both.id)).toHaveLength(1);
+
+      const bothResult = body.memories.find((m: { id: string }) => m.id === both.id);
+      const keywordOnlyResult = body.memories.find((m: { id: string }) => m.id === keywordOnly.id);
+      const semanticOnlyResult = body.memories.find((m: { id: string }) => m.id === semanticOnly.id);
+
+      // "both" and "keywordOnly" both satisfy the AND-query, so both are
+      // structurally in the keyword result set — but min-max normalization is
+      // relative, so the weaker of the two raw ts_rank scores legitimately
+      // normalizes to 0 (this is the documented normalizeMinMax behavior, not
+      // a bug). What's guaranteed regardless of which one ranks higher:
+      expect(bothResult.scoreBreakdown.semantic).toBeGreaterThan(0);
+      expect(keywordOnlyResult.scoreBreakdown.semantic).toBe(0);
+      expect(Math.max(bothResult.scoreBreakdown.keyword, keywordOnlyResult.scoreBreakdown.keyword)).toBe(1);
+      expect(semanticOnlyResult.scoreBreakdown.semantic).toBeGreaterThan(0);
+      expect(semanticOnlyResult.scoreBreakdown.keyword).toBe(0);
+    });
   });
 
   describe('validation', () => {
@@ -187,6 +378,15 @@ describe('Semantic memory search', () => {
       expect(res.statusCode).toBe(400);
     });
 
+    it('rejects a minScore outside 0..1', async () => {
+      const res = await app.inject({
+        method: 'POST',
+        url: SEARCH,
+        payload: { query: 'x', minScore: -0.1 },
+      });
+      expect(res.statusCode).toBe(400);
+    });
+
     it('rejects an invalid memoryType', async () => {
       const res = await app.inject({
         method: 'POST',
@@ -194,6 +394,12 @@ describe('Semantic memory search', () => {
         payload: { query: 'x', memoryType: 'bogus' },
       });
       expect(res.statusCode).toBe(400);
+    });
+
+    it('omits scoreBreakdown when includeScores is not set', async () => {
+      await createPlain('semantic', 'The user prefers TypeScript.');
+      const res = await app.inject({ method: 'POST', url: SEARCH, payload: { query: 'TypeScript' } });
+      expect(res.json().memories[0].scoreBreakdown).toBeUndefined();
     });
   });
 });

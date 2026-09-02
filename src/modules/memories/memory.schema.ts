@@ -62,11 +62,30 @@ export const searchMemoriesSchema = z.object({
   query: z.string().trim().min(1, 'query must not be empty or whitespace-only'),
   limit: z.number().int().min(1).max(50).default(5),
   memoryType: memoryTypeSchema.optional(),
+  // Phase 3, kept for backward compatibility: filters on raw semantic (vector)
+  // similarity, applied during semantic candidate retrieval.
   minSimilarity: z.number().min(0).max(1).optional(),
+  // Phase 4: filters on the final blended hybrid ranking score, applied after
+  // all ranking signals (semantic, keyword, importance, confidence, recency)
+  // are combined. Distinct from minSimilarity above.
+  minScore: z.number().min(0).max(1).optional(),
+  includeScores: z.boolean().default(false),
+});
+
+export const scoreBreakdownSchema = z.object({
+  semantic: z.number(),
+  keyword: z.number(),
+  importance: z.number(),
+  confidence: z.number(),
+  recency: z.number(),
 });
 
 export const memorySearchResultSchema = memoryResponseSchema.extend({
+  // Raw semantic similarity, kept for Phase 3 backward compatibility.
   similarity: z.number(),
+  // Final blended hybrid ranking score (Phase 4) — this is what results are sorted by.
+  score: z.number(),
+  scoreBreakdown: scoreBreakdownSchema.optional(),
 });
 
 export const searchMemoriesResponseSchema = z.object({

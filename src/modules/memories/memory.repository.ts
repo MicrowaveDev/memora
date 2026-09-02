@@ -1,7 +1,7 @@
 import { Prisma } from '../../prisma-client.js';
 import type { PrismaClient } from '../../prisma-client.js';
 import { toDbMemoryType } from './memory.types.js';
-import type { MemoryRow, MemorySearchRow, MemoryType } from './memory.types.js';
+import type { KeywordCandidateRow, MemoryRow, MemorySearchRow, MemoryType } from './memory.types.js';
 
 export interface CreateMemoryData {
   memoryType: MemoryType;
@@ -149,6 +149,27 @@ export class MemoryRepository {
       ${memoryTypeFilter}
       ${similarityFilter}
       ORDER BY embedding <=> ${vectorLiteral}::vector
+      LIMIT ${options.limit}
+    `;
+  }
+
+  /** PostgreSQL full-text search over `content` only (no metadata/JSON search —
+   * kept simple per spec). Backed by a GIN index on the same expression. */
+  async findKeywordCandidates(
+    query: string,
+    options: { limit: number; memoryType?: MemoryType },
+  ): Promise<KeywordCandidateRow[]> {
+    const memoryTypeFilter = options.memoryType
+      ? Prisma.sql`AND memory_type = ${toDbMemoryType(options.memoryType)}::"MemoryType"`
+      : Prisma.empty;
+
+    return this.prisma.$queryRaw<KeywordCandidateRow[]>`
+      SELECT ${MEMORY_ROW_COLUMNS},
+        ts_rank(to_tsvector('english', content), plainto_tsquery('english', ${query})) AS "keywordScore"
+      FROM "memories"
+      WHERE to_tsvector('english', content) @@ plainto_tsquery('english', ${query})
+      ${memoryTypeFilter}
+      ORDER BY "keywordScore" DESC
       LIMIT ${options.limit}
     `;
   }
