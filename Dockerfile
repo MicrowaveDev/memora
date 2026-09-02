@@ -6,6 +6,10 @@ COPY package.json pnpm-lock.yaml ./
 RUN pnpm install --frozen-lockfile
 
 COPY prisma ./prisma
+COPY prisma.config.ts ./
+# prisma.config.ts requires DATABASE_URL to be set even for `generate`, which
+# never connects to a database — a placeholder is enough at build time.
+ENV DATABASE_URL="postgresql://build:build@localhost:5432/build"
 RUN pnpm prisma:generate
 
 COPY tsconfig.json ./
@@ -20,7 +24,7 @@ ENV NODE_ENV=production
 COPY --from=base /app/node_modules ./node_modules
 COPY --from=base /app/dist ./dist
 COPY --from=base /app/prisma ./prisma
-COPY package.json pnpm-lock.yaml ./
+COPY prisma.config.ts package.json pnpm-lock.yaml ./
 
 EXPOSE 3000
 

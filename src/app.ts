@@ -7,14 +7,21 @@ import {
   serializerCompiler,
   validatorCompiler,
 } from 'fastify-type-provider-zod';
-import { Prisma } from '@prisma/client';
+import { Prisma } from './prisma-client.js';
 import type { Env } from './config/env.js';
 import prismaPlugin from './plugins/prisma.js';
 import { AppError } from './common/errors/app-error.js';
 import healthRoutes from './health/health.routes.js';
 import memoryRoutes from './modules/memories/memory.routes.js';
+import memoryFormationRoutes from './modules/memory-formation/memory-formation.routes.js';
+import { OpenAIProvider } from './modules/memory-formation/openai-provider.js';
+import type { LLMProvider } from './modules/memory-formation/llm-provider.js';
 
-export async function buildApp(env: Env) {
+export interface BuildAppDeps {
+  llmProvider?: LLMProvider;
+}
+
+export async function buildApp(env: Env, deps: BuildAppDeps = {}) {
   const app = Fastify({
     logger: { level: env.LOG_LEVEL },
   });
@@ -30,7 +37,7 @@ export async function buildApp(env: Env) {
   });
   await app.register(swaggerUi, { routePrefix: '/docs' });
 
-  await app.register(prismaPlugin);
+  await app.register(prismaPlugin, { databaseUrl: env.DATABASE_URL });
 
   app.setErrorHandler((err, req, reply) => {
     if (hasZodFastifySchemaValidationErrors(err)) {
@@ -68,8 +75,12 @@ export async function buildApp(env: Env) {
     reply.code(404).send({ error: { code: 'NOT_FOUND', message: 'Route not found.' } });
   });
 
+  const llmProvider =
+    deps.llmProvider ?? new OpenAIProvider({ apiKey: env.LLM_API_KEY, model: env.LLM_MODEL });
+
   await app.register(healthRoutes);
   await app.register(memoryRoutes, { prefix: '/api/v1' });
+  await app.register(memoryFormationRoutes, { prefix: '/api/v1/memory', llmProvider });
 
   return app;
 }

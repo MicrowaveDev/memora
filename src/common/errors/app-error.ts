@@ -20,3 +20,9 @@ export class ValidationError extends AppError {
     super(400, 'VALIDATION_ERROR', message);
   }
 }
+
+export class MemoryExtractionError extends AppError {
+  constructor() {
+    super(502, 'MEMORY_EXTRACTION_FAILED', 'Unable to extract memories from the conversation.');
+  }
+}

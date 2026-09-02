@@ -1,4 +1,4 @@
-import type { Prisma, PrismaClient } from '@prisma/client';
+import type { Prisma, PrismaClient } from '../../prisma-client.js';
 import { toDbMemoryType } from './memory.types.js';
 import type { MemoryType } from './memory.types.js';
 

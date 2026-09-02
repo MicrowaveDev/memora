@@ -1,4 +1,4 @@
-import type { Memory as PrismaMemory, MemoryType as PrismaMemoryType } from '@prisma/client';
+import type { Memory as PrismaMemory, MemoryType as PrismaMemoryType } from '../../prisma-client.js';
 import type { MEMORY_TYPES } from './memory.schema.js';
 
 export type MemoryType = (typeof MEMORY_TYPES)[number];

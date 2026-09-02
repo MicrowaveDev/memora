@@ -1,4 +1,4 @@
-import { Prisma } from '@prisma/client';
+import { Prisma } from '../../prisma-client.js';
 import { NotFoundError } from '../../common/errors/app-error.js';
 import type { CreateMemoryInput, ListMemoriesQuery, UpdateMemoryInput } from './memory.schema.js';
 import { MemoryRepository } from './memory.repository.js';
