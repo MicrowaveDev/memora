@@ -1,0 +1,29 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum MemoryType {
+  SEMANTIC
+  EPISODIC
+  PROCEDURAL
+}
+
+model Memory {
+  id         String     @id @default(uuid()) @db.Uuid
+  memoryType MemoryType @map("memory_type")
+  content    String     @db.Text
+  importance Float      @default(0.5)
+  confidence Float      @default(1.0)
+  metadata   Json?
+  createdAt  DateTime   @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt  DateTime   @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@index([memoryType])
+  @@index([createdAt])
+  @@map("memories")
+}

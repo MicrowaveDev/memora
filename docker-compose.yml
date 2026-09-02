@@ -1,0 +1,33 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: memora
+      POSTGRES_USER: memora
+      POSTGRES_PASSWORD: memora
+    ports:
+      - '5432:5432'
+    volumes:
+      - memora_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U memora -d memora']
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  memora-api:
+    build: .
+    environment:
+      DATABASE_URL: postgresql://memora:memora@postgres:5432/memora
+      PORT: 3000
+      HOST: 0.0.0.0
+      NODE_ENV: production
+      LOG_LEVEL: info
+    ports:
+      - '3000:3000'
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+volumes:
+  memora_postgres_data:

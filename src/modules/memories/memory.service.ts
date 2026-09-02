@@ -1,0 +1,88 @@
+import { Prisma } from '@prisma/client';
+import { NotFoundError } from '../../common/errors/app-error.js';
+import type { CreateMemoryInput, ListMemoriesQuery, UpdateMemoryInput } from './memory.schema.js';
+import { MemoryRepository } from './memory.repository.js';
+import { fromDbMemoryType, type Memory } from './memory.types.js';
+
+export interface MemoryDto {
+  id: string;
+  memoryType: string;
+  content: string;
+  importance: number;
+  confidence: number;
+  metadata: unknown;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface MemoryListDto {
+  items: MemoryDto[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+const toDto = (memory: Memory): MemoryDto => ({
+  id: memory.id,
+  memoryType: fromDbMemoryType(memory.memoryType),
+  content: memory.content,
+  importance: memory.importance,
+  confidence: memory.confidence,
+  metadata: memory.metadata,
+  createdAt: memory.createdAt.toISOString(),
+  updatedAt: memory.updatedAt.toISOString(),
+});
+
+function isPrismaNotFound(err: unknown): boolean {
+  return err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2025';
+}
+
+export class MemoryService {
+  constructor(private readonly repo: MemoryRepository) {}
+
+  async createMemory(input: CreateMemoryInput): Promise<MemoryDto> {
+    const memory = await this.repo.create(input);
+    return toDto(memory);
+  }
+
+  async getMemory(id: string): Promise<MemoryDto> {
+    const memory = await this.repo.findById(id);
+    if (!memory) {
+      throw new NotFoundError('MEMORY_NOT_FOUND', 'Memory not found.');
+    }
+    return toDto(memory);
+  }
+
+  async listMemories(query: ListMemoriesQuery): Promise<MemoryListDto> {
+    const { items, total } = await this.repo.findMany(query);
+    return {
+      items: items.map(toDto),
+      total,
+      limit: query.limit,
+      offset: query.offset,
+    };
+  }
+
+  async updateMemory(id: string, input: UpdateMemoryInput): Promise<MemoryDto> {
+    try {
+      const memory = await this.repo.update(id, input);
+      return toDto(memory);
+    } catch (err) {
+      if (isPrismaNotFound(err)) {
+        throw new NotFoundError('MEMORY_NOT_FOUND', 'Memory not found.');
+      }
+      throw err;
+    }
+  }
+
+  async deleteMemory(id: string): Promise<void> {
+    try {
+      await this.repo.delete(id);
+    } catch (err) {
+      if (isPrismaNotFound(err)) {
+        throw new NotFoundError('MEMORY_NOT_FOUND', 'Memory not found.');
+      }
+      throw err;
+    }
+  }
+}
