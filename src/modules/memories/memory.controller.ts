@@ -8,12 +8,20 @@ import type {
 import { MemoryService } from './memory.service.js';
 import type { MemorySearchService } from './memory-search.service.js';
 import type { LifecycleService } from './lifecycle/lifecycle.service.js';
+import type { ConflictService } from '../conflicts/conflict.service.js';
+import type { ConsolidationService } from '../consolidation/consolidation.service.js';
+import type { z } from 'zod';
+import type { consolidateMemoriesSchema } from '../consolidation/consolidation.schema.js';
+
+type ConsolidateMemoriesInput = z.infer<typeof consolidateMemoriesSchema>;
 
 export class MemoryController {
   constructor(
     private readonly service: MemoryService,
     private readonly searchService: MemorySearchService,
     private readonly lifecycleService: LifecycleService,
+    private readonly conflictService: ConflictService,
+    private readonly consolidationService: ConsolidationService,
   ) {}
 
   create = async (
@@ -80,5 +88,34 @@ export class MemoryController {
   lifecycleStats = async (_req: FastifyRequest, reply: FastifyReply) => {
     const stats = await this.lifecycleService.getStats();
     return reply.send(stats);
+  };
+
+  relationships = async (req: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) => {
+    const relationships = await this.conflictService.getRelationshipsForMemory(req.params.id);
+    return reply.send({ relationships });
+  };
+
+  resolveConflicts = async (
+    req: FastifyRequest<{ Params: { id: string } }>,
+    reply: FastifyReply,
+  ) => {
+    const outcome = await this.conflictService.resolveConflictsForMemory(req.params.id);
+    req.log.info(
+      { operation: 'resolve-conflicts', memoryId: req.params.id, ...outcome },
+      'memory operation',
+    );
+    return reply.send(outcome);
+  };
+
+  consolidate = async (
+    req: FastifyRequest<{ Body: ConsolidateMemoriesInput }>,
+    reply: FastifyReply,
+  ) => {
+    const result = await this.consolidationService.consolidate(req.body.memoryIds);
+    req.log.info(
+      { operation: 'consolidate', memoryId: result.memory.id, sourceCount: result.consolidatedFrom.length },
+      'memory operation',
+    );
+    return reply.code(201).send(result);
   };
 }

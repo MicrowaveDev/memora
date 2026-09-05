@@ -94,16 +94,21 @@ export async function buildApp(env: Env, deps: BuildAppDeps = {}) {
     prefix: '/api/v1',
     embeddingProvider,
     embeddingDimensions,
+    llmProvider,
     rankingWeights,
     candidateLimit: env.MEMORY_CANDIDATE_LIMIT,
     recencyDecayDays: env.MEMORY_RECENCY_DECAY_DAYS,
     lifecycleConfig,
+    conflictCandidateLimit: env.MEMORY_CONFLICT_CANDIDATE_LIMIT,
+    conflictConfidenceThreshold: env.MEMORY_CONFLICT_CONFIDENCE_THRESHOLD,
   });
   await app.register(memoryFormationRoutes, {
     prefix: '/api/v1/memory',
     llmProvider,
     embeddingProvider,
     embeddingDimensions,
+    conflictCandidateLimit: env.MEMORY_CONFLICT_CANDIDATE_LIMIT,
+    conflictConfidenceThreshold: env.MEMORY_CONFLICT_CONFIDENCE_THRESHOLD,
   });
 
   return app;

@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 export const MEMORY_TYPES = ['semantic', 'episodic', 'procedural'] as const;
-export const MEMORY_STATUSES = ['active', 'archived'] as const;
+export const MEMORY_STATUSES = ['active', 'archived', 'superseded'] as const;
 
 export const memoryTypeSchema = z.enum(MEMORY_TYPES);
 export const memoryStatusSchema = z.enum(MEMORY_STATUSES);

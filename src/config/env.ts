@@ -28,6 +28,8 @@ const envSchema = z
     MEMORY_ARCHIVE_STRENGTH_THRESHOLD: z.coerce.number().min(0).max(1).default(0.25),
     MEMORY_IMPORTANCE_PROTECTION_THRESHOLD: z.coerce.number().min(0).max(1).default(0.8),
     MEMORY_LIFECYCLE_BATCH_SIZE: z.coerce.number().int().positive().default(100),
+    MEMORY_CONFLICT_CANDIDATE_LIMIT: z.coerce.number().int().min(1).max(50).default(5),
+    MEMORY_CONFLICT_CONFIDENCE_THRESHOLD: z.coerce.number().min(0).max(1).default(0.75),
   })
   .superRefine((data, ctx) => {
     const sum =

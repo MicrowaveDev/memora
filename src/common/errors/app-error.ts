@@ -48,3 +48,15 @@ export class VectorSearchError extends AppError {
     super(500, 'VECTOR_SEARCH_FAILED', 'Unable to complete the similarity search.');
   }
 }
+
+export class ConflictAnalysisError extends AppError {
+  constructor() {
+    super(502, 'CONFLICT_ANALYSIS_FAILED', 'Unable to analyze memory relationships.');
+  }
+}
+
+export class ConsolidationFailedError extends AppError {
+  constructor(message = 'Unable to consolidate the selected memories.') {
+    super(502, 'CONSOLIDATION_FAILED', message);
+  }
+}

@@ -53,8 +53,14 @@ const MEMORY_ROW_COLUMNS = Prisma.sql`id, memory_type AS "memoryType", content, 
   confidence, metadata, access_count AS "accessCount", last_accessed_at AS "lastAccessedAt",
   strength, status, created_at AS "createdAt", updated_at AS "updatedAt"`;
 
+/** Also accepts a Prisma transaction client, so other modules (e.g.
+ * consolidation) can do `new MemoryRepository(tx)` inside their own
+ * `$transaction(...)` and reuse `createWithEmbedding` instead of duplicating
+ * its raw-SQL insert. */
+type MemoryPrismaClient = PrismaClient | Prisma.TransactionClient;
+
 export class MemoryRepository {
-  constructor(private readonly prisma: PrismaClient) {}
+  constructor(private readonly prisma: MemoryPrismaClient) {}
 
   create(data: CreateMemoryData) {
     return this.prisma.memory.create({
@@ -70,6 +76,10 @@ export class MemoryRepository {
 
   findById(id: string) {
     return this.prisma.memory.findUnique({ where: { id } });
+  }
+
+  findByIds(ids: string[]) {
+    return this.prisma.memory.findMany({ where: { id: { in: ids } } });
   }
 
   async findMany(filter: ListMemoriesFilter) {

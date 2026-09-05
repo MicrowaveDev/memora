@@ -1,6 +1,7 @@
 import { EmbeddingGenerationError, MemoryExtractionError } from '../../common/errors/app-error.js';
 import { assertValidEmbedding } from '../embeddings/embedding.types.js';
 import type { EmbeddingProvider } from '../embeddings/embedding.provider.js';
+import type { ConflictService } from '../conflicts/conflict.service.js';
 import type { MemoryService } from '../memories/memory.service.js';
 import type { ConversationMessage, ExtractedMemory } from './extraction.schema.js';
 import type { MemoryExtractor } from './memory-extractor.js';
@@ -25,6 +26,7 @@ export class MemoryFormationService {
     private readonly memoryService: MemoryService,
     private readonly embeddingProvider: EmbeddingProvider,
     private readonly embeddingDimensions: number,
+    private readonly conflictService: ConflictService,
   ) {}
 
   async extractCandidates(conversation: ConversationMessage[]): Promise<ExtractedMemory[]> {
@@ -62,6 +64,7 @@ export class MemoryFormationService {
 
     for (let i = 0; i < survivors.length; i++) {
       const candidate = survivors[i] as ExtractedMemory;
+      const embedding = embeddings[i] as number[];
       const memory = await this.memoryService.createMemoryWithEmbedding(
         {
           memoryType: candidate.memoryType,
@@ -69,9 +72,21 @@ export class MemoryFormationService {
           importance: candidate.importance,
           confidence: candidate.confidence,
         },
-        embeddings[i] as number[],
+        embedding,
       );
       result.created.push(memory);
+
+      // Conflict analysis reuses the embedding already computed above and must
+      // never block memory formation: a newly created memory is persisted
+      // regardless of whether relationship analysis succeeds.
+      try {
+        await this.conflictService.analyzeAndPersist(
+          { id: memory.id, content: memory.content, createdAt: new Date(memory.createdAt) },
+          embedding,
+        );
+      } catch (err) {
+        console.warn('conflict analysis failed for memory', memory.id, err);
+      }
     }
 
     return result;

@@ -6,18 +6,25 @@ formation, retrieval, lifecycle management, consolidation and reflection.
 
 ## Current Phase
 
-**Phase 5 — Memory Lifecycle**
+**Phase 6 — Conflict Resolution & Memory Consolidation**
 
-Phase 5 makes memories evolve instead of sitting as permanent, static rows. Every memory
-now tracks `accessCount`, `lastAccessedAt`, `strength`, and a `status`
-(`active`/`archived`). Being *returned* by hybrid search reinforces a memory — real
-usage nudges its strength up, capped at a maximum. Time works the other way: a memory
-that goes unused for long enough has a lower *effective* strength, computed on demand
-(never stored), and a manual maintenance command (`pnpm memory:lifecycle`) archives
-memories that are simultaneously old, weak, and unimportant. Archiving never deletes —
-it's reversible via `POST /api/v1/memories/:id/restore`. Phases 1–4's APIs are unchanged.
+Phase 5 let memories evolve individually; Phase 6 lets memories interact. When a new
+memory is created, it's compared against a handful of similar existing memories (reusing
+Phase 3's semantic retrieval), and an LLM classifies how the two relate:
+`SUPERSEDES` (the new one replaces the old), `REFINES` (the new one adds detail without
+invalidating the old), or `COEXISTS` (both stay true). The LLM never touches the
+database — it only proposes a classification, which the application validates (a
+confidence threshold, a check that the "new" memory really is the newer one for
+`SUPERSEDES`) before persisting anything. A `SUPERSEDES` relationship flips the older
+memory to a new `SUPERSEDED` status — distinct from `ARCHIVED`: archived means "faded
+from lifecycle disuse," superseded means "replaced by newer, conflicting information, but
+still historically true." Phase 6 also adds explicit consolidation
+(`POST /api/v1/memories/consolidate`): given a caller-chosen set of active memories, an
+LLM merges them into one clearer memory, and the sources are archived (not deleted) with
+a `CONSOLIDATES` relationship recording where the new memory came from. Phases 1–5's APIs
+are unchanged.
 
-## The Four Questions
+## The Five Questions
 
 This is the core architectural idea behind Memora, worth stating explicitly:
 
@@ -27,11 +34,13 @@ This is the core architectural idea behind Memora, worth stating explicitly:
 | **Semantic Retrieval** (Phase 3) | *"Which memories are semantically related?"* | Embeddings, pgvector |
 | **Intelligent Ranking** (Phase 4) | *"Which relevant memories should come first?"* | Semantic relevance, keyword relevance, importance, confidence, recency |
 | **Memory Lifecycle** (Phase 5) | *"How should memories evolve over time?"* | Access history, reinforcement, temporal decay, archive policy |
+| **Conflict Resolution** (Phase 6) | *"How do memories interact with each other?"* | LLM classification, relationship types, confidence threshold, consolidation |
 
 Each is a separate concern, owned by a separate part of the codebase, and none of them
 call an LLM to do the others' job — formation never ranks, ranking never re-extracts or
-re-judges what a memory means, and lifecycle never re-decides what a memory means either;
-it only decides whether a memory stays in the active pool.
+re-judges what a memory means, lifecycle never re-decides what a memory means (it only
+decides whether a memory stays in the active pool), and conflict resolution never
+re-ranks or re-decays — it only decides how two memories relate to each other.
 
 ## Architecture
 
@@ -142,6 +151,48 @@ pnpm memory:lifecycle (manual, no scheduler)
               Archived           (status flips; row is never deleted)
 ```
 
+**Phase 6 — conflict resolution + consolidation** (reuses Phase 3's retrieval, Phase 2's
+LLM Provider interface — no new abstractions)
+
+```
+New memory created (extract-and-save, or POST /memories/:id/resolve-conflicts)
+                  ↓
+     Find similar ACTIVE memories        (MemoryRepository.findSimilarMemories,
+                  ↓                       small candidate limit, e.g. 5)
+        Candidates found?  ──no──→  done, nothing to compare against
+                  ↓ yes
+    Conflict Analyzer  (prompt + existing LLM Provider)
+                  ↓
+  Structured relationships  (Zod-validated: SUPERSEDES | REFINES | COEXISTS)
+                  ↓
+     Confidence threshold, direction check, hallucinated-id check
+                  ↓
+        Accepted?  ──no──→  discarded, new memory is still persisted either way
+                  ↓ yes
+   Transaction: create MemoryRelationship  (+ flip target to SUPERSEDED,
+                                             only for SUPERSEDES)
+
+
+POST /memories/consolidate  { memoryIds: [...] }
+                  ↓
+   Fetch + validate memories        (all exist, all ACTIVE)
+                  ↓
+   Consolidation LLM call           (same LLM Provider, different prompt)
+                  ↓
+   Generate embedding for the result   (before any transaction begins)
+                  ↓
+   Transaction: create consolidated memory
+              + CONSOLIDATES relationship to each source
+              + archive each source              (never deleted, never superseded)
+```
+
+Conflict analysis failure never blocks memory creation — a new memory is persisted
+whether or not its relationships could be determined (contrast with embedding
+generation, which *does* block persistence, since search would silently never find that
+memory otherwise). Consolidation is the opposite: the LLM call and the embedding both
+have to succeed *before* the transaction starts, so a failure at either step leaves the
+source memories completely untouched — no half-consolidated state is possible.
+
 Each layer has one job: routes parse HTTP and call the controller, the controller adapts
 HTTP to the service, the service holds business logic, and the repository is the only
 place that talks to Prisma/SQL. The memory formation pipeline, `MemorySearchService`, and
@@ -156,8 +207,11 @@ Lifecycle policy (reinforcement math, decay, the archive decision) lives the sam
 [lifecycle/](src/modules/memories/lifecycle/) — pure functions the repository/service
 layer calls, never SQL doing the deciding. Search does not depend on the LLM at all — it
 only needs the embedding provider and Postgres, so it keeps working even if `LLM_API_KEY`
-is never configured. This keeps future phases (conflict resolution, consolidation)
-addable as new services without touching the API layer.
+is never configured. Conflict resolution and consolidation ([conflicts/](src/modules/conflicts/),
+[consolidation/](src/modules/consolidation/)) followed the same pattern when Phase 6
+added them: new services that call the existing Memory Repository and the existing
+`LLMProvider` interface (memory formation's — not a second, conflict-specific one),
+without touching the API layer that came before them.
 
 ## Features
 
@@ -244,6 +298,29 @@ addable as new services without touching the API layer.
 - Lifecycle policy (`reinforceMemory`, `calculateEffectiveStrength`, `shouldArchive`,
   `calculateMemoryAgeDays`) is pure, unit-tested TypeScript — see
   [lifecycle/](src/modules/memories/lifecycle/)
+
+**Phase 6 — conflict resolution & consolidation**
+- New memories are automatically checked against similar ACTIVE memories (Phase 3
+  retrieval, reused) for `SUPERSEDES`/`REFINES`/`COEXISTS` relationships, classified by
+  the existing `LLMProvider` — no new LLM abstraction
+- A confidence threshold (`MEMORY_CONFLICT_CONFIDENCE_THRESHOLD`), a direction check
+  (only a genuinely newer memory can supersede an older one), and a hallucinated-id check
+  all gate what the LLM proposes before anything is persisted — the LLM never writes to
+  the database directly
+- New `SUPERSEDED` memory status — distinct from `ARCHIVED` (see Database below);
+  superseded memories are excluded from search and candidate retrieval, same as archived
+- Conflict analysis failure never blocks memory creation — the new memory is persisted
+  either way (contrast with embedding failure, which does block persistence)
+- `GET /api/v1/memories/:id/relationships` — list a memory's incoming and outgoing
+  relationships
+- `POST /api/v1/memories/:id/resolve-conflicts` — manually (re-)run conflict analysis for
+  an existing memory
+- `POST /api/v1/memories/consolidate` — merge an explicit set of active memories into one
+  via the LLM; sources are archived (never deleted) with `CONSOLIDATES` relationships
+  recording provenance; the LLM call and the new embedding both must succeed before any
+  database write happens, so a failure leaves the sources completely untouched
+- Self-relationships and duplicate (source, target, type) relationships are rejected —
+  both at the application level and via a database `CHECK`/unique constraint backstop
 
 ## Tech Stack
 
@@ -448,6 +525,32 @@ together (both must hold); `MEMORY_IMPORTANCE_PROTECTION_THRESHOLD` is a hard ov
 a memory at or above it is never auto-archived, regardless of age or strength;
 `MEMORY_LIFECYCLE_BATCH_SIZE` controls how many archive decisions are written per batch.
 
+### Memory relationships
+
+The `add_memory_relationships` migration adds a `SUPERSEDED` value to the `MemoryStatus`
+enum and a new `memory_relationships` table (`MemoryRelationship` model): `sourceMemoryId`
+(always the newer/current memory), `targetMemoryId` (the related older memory),
+`relationshipType` (`SUPERSEDES`/`REFINES`/`COEXISTS`/`CONSOLIDATES`), `confidence`, and
+`reason` (the LLM's justification, kept for auditability). A unique constraint on
+`(sourceMemoryId, targetMemoryId, relationshipType)` makes creating the same relationship
+twice a no-op rather than a duplicate row, and a hand-added `CHECK` constraint
+(`source_memory_id != target_memory_id`) backstops the application-level self-relationship
+check at the database level. Both foreign keys cascade on delete.
+
+**`SUPERSEDED` vs. `ARCHIVED`** — both remove a memory from search and the default list,
+but for opposite reasons:
+
+| Status | Why it happened | Still true? |
+| --- | --- | --- |
+| `ARCHIVED` | Lifecycle: old, weak, and unimportant (Phase 5), or manual archive | Not necessarily false, just no longer actively useful |
+| `SUPERSEDED` | Another memory explicitly replaced it (Phase 6, `SUPERSEDES`) | No — contradicted by newer information |
+
+Both are reversible via `POST /api/v1/memories/:id/restore` and both are inspectable via
+`GET /api/v1/memories?status=archived` / `?status=superseded` — neither ever deletes a row.
+`CONSOLIDATES` relationships always point from a newly created consolidated memory to its
+sources, which are archived (not superseded) — consolidation isn't a conflict, it's a
+deliberate merge.
+
 ### Backfilling embeddings
 
 Memories created before Phase 3, or through the plain `POST /api/v1/memories` endpoint
@@ -620,6 +723,63 @@ in the database as part of this same request, but showing up next time you fetch
 memory rather than in this response. This avoids a second round-trip just to reflect a
 side effect back into its own response.
 
+**List a memory's relationships**
+
+```bash
+curl http://localhost:3000/api/v1/memories/<MEMORY_ID>/relationships
+```
+
+```json
+{
+  "relationships": [
+    {
+      "memoryId": "<OTHER_MEMORY_ID>",
+      "direction": "incoming",
+      "type": "supersedes",
+      "confidence": 0.92,
+      "reason": "The user explicitly stated their location changed.",
+      "createdAt": "..."
+    }
+  ]
+}
+```
+
+`direction: "incoming"` means the *other* memory points at this one (e.g. it supersedes
+this one); `"outgoing"` means this memory points at the other.
+
+**Manually (re-)run conflict analysis for an existing memory**
+
+```bash
+curl -X POST http://localhost:3000/api/v1/memories/<MEMORY_ID>/resolve-conflicts
+```
+
+```json
+{ "relationshipsCreated": 1 }
+```
+
+This is normally automatic (every memory created via `/memory/extract-and-save` triggers
+it), but is exposed directly for memories created before conflict analysis existed, or to
+re-check a memory against memories added since.
+
+**Consolidate several memories into one**
+
+```bash
+curl -X POST http://localhost:3000/api/v1/memories/consolidate \
+  -H "Content-Type: application/json" \
+  -d '{ "memoryIds": ["<ID_1>", "<ID_2>"] }'
+```
+
+```json
+{
+  "memory": { "id": "<NEW_ID>", "content": "...", "status": "active", "...": "..." },
+  "consolidatedFrom": ["<ID_1>", "<ID_2>"]
+}
+```
+
+All ids must exist and be `active`; the response's `memory` is a brand-new record, and
+`<ID_1>`/`<ID_2>` are now `archived` (never deleted) with `CONSOLIDATES` relationships to
+the new memory recording the merge.
+
 ## Why Hybrid Retrieval?
 
 Vector similarity alone has a real weakness: exact terminology. If a memory says *"The
@@ -725,6 +885,25 @@ new the second time, directly demonstrating the idempotency guarantee described 
 Database above (since `createdAt`/`lastAccessedAt` are otherwise fixed once a memory
 exists, these tests backdate them directly via Prisma to simulate age without waiting).
 
+Conflicts ([tests/conflicts/](tests/conflicts/)) and consolidation
+([tests/consolidation/](tests/consolidation/)) reuse the same `FakeLLMProvider` from
+Phase 2, dispatching its canned response by inspecting the prompt text (`"New memory:"`
+for conflict analysis vs. `"Source memories:"` for consolidation vs. the extraction
+prompt), since one fake instance backs the whole app. Integration tests cover: each
+relationship type persisting correctly (`SUPERSEDES` flips the target's status,
+`REFINES`/`COEXISTS` don't); a relationship below the confidence threshold not being
+persisted; a `SUPERSEDES` claim being rejected when the "source" is actually older than
+the candidate (direction validation); a new memory being persisted even when conflict
+analysis itself throws; and `SUPERSEDED` memories being excluded from candidate
+retrieval, the same way archived ones are. `ConflictRepository` additionally has direct
+unit tests (no HTTP layer) for the two invariants that matter most at the data layer:
+a self-relationship is rejected, and an identical (source, target, type) triple is
+idempotent rather than a duplicate row. Consolidation's tests cover the success path
+(new memory created, sources archived, `CONSOLIDATES` provenance recorded) and both
+required atomicity cases explicitly: an LLM failure and an embedding failure after the
+LLM succeeds each leave the source memories completely untouched and create no new row —
+proving there's no code path where a partial consolidation can exist.
+
 ## Development
 
 ```bash
@@ -736,15 +915,16 @@ pnpm build   # type-check and compile to dist/
 
 ## Future Roadmap
 
-Phase 5 intentionally stops at *individual* memory lifecycle — it never compares memories
-to each other. If two stored memories directly contradict (e.g. "user prefers MongoDB"
-and, six months later, "user prefers PostgreSQL"), Phase 5 has no opinion: both simply
-exist, aging and reinforcing independently, and hybrid search may return either or both.
-Noticing contradictions, deciding one supersedes the other, and merging near-duplicate
-memories into one is explicitly Phase 6's job, not this one. Planned future phases:
+Phase 6 intentionally stops at *pairwise* relationships and explicit, caller-triggered
+consolidation — it has no opinion about multi-hop structure (e.g. "A supersedes B, which
+refines C") beyond what `GET /:id/relationships` exposes one hop at a time, and nothing
+proactively decides *when* memories should be consolidated — a caller always chooses the
+`memoryIds`. Traversing and visualizing the full relationship graph, and an agent (or
+scheduled job) proactively deciding what to reflect on or consolidate without being told
+which memories to look at, is explicitly Phase 7's job, not this one. Planned future
+phases:
 
 ```
-Phase 6 — Conflict Resolution + Consolidation
 Phase 7 — Memory Graph + Reflection
 Phase 8 — Agent Integration + Evaluation
 ```

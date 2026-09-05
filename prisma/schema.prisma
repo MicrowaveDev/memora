@@ -16,6 +16,14 @@ enum MemoryType {
 enum MemoryStatus {
   ACTIVE
   ARCHIVED
+  SUPERSEDED
+}
+
+enum MemoryRelationshipType {
+  SUPERSEDES
+  REFINES
+  COEXISTS
+  CONSOLIDATES
 }
 
 model Memory {
@@ -33,8 +41,32 @@ model Memory {
   createdAt      DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt      DateTime     @updatedAt @map("updated_at") @db.Timestamptz(6)
 
+  outgoingRelationships MemoryRelationship[] @relation("SourceMemory")
+  incomingRelationships MemoryRelationship[] @relation("TargetMemory")
+
   @@index([memoryType])
   @@index([createdAt])
   @@index([status])
   @@map("memories")
+}
+
+/// sourceMemoryId is always the newer/current memory; targetMemoryId is the
+/// related older memory (e.g. source SUPERSEDES target). See README for why
+/// this is a first-class relationship instead of implicit vector similarity.
+model MemoryRelationship {
+  id               String                 @id @default(uuid()) @db.Uuid
+  sourceMemoryId   String                 @map("source_memory_id") @db.Uuid
+  targetMemoryId   String                 @map("target_memory_id") @db.Uuid
+  relationshipType MemoryRelationshipType @map("relationship_type")
+  confidence       Float
+  reason           String                 @db.Text
+  createdAt        DateTime               @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  sourceMemory Memory @relation("SourceMemory", fields: [sourceMemoryId], references: [id], onDelete: Cascade)
+  targetMemory Memory @relation("TargetMemory", fields: [targetMemoryId], references: [id], onDelete: Cascade)
+
+  @@unique([sourceMemoryId, targetMemoryId, relationshipType], name: "memory_relationships_unique")
+  @@index([sourceMemoryId])
+  @@index([targetMemoryId])
+  @@map("memory_relationships")
 }
