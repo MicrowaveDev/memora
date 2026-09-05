@@ -19,6 +19,7 @@ import type { LLMProvider } from './modules/memory-formation/llm-provider.js';
 import { OpenAIEmbeddingProvider } from './modules/embeddings/openai-embedding.provider.js';
 import type { EmbeddingProvider } from './modules/embeddings/embedding.provider.js';
 import { rankingWeightsFromEnv } from './modules/memories/ranking/ranking.config.js';
+import { lifecycleConfigFromEnv } from './modules/memories/lifecycle/lifecycle.config.js';
 
 export interface BuildAppDeps {
   llmProvider?: LLMProvider;
@@ -86,6 +87,7 @@ export async function buildApp(env: Env, deps: BuildAppDeps = {}) {
     new OpenAIEmbeddingProvider({ apiKey: env.EMBEDDING_API_KEY, model: env.EMBEDDING_MODEL });
   const embeddingDimensions = env.EMBEDDING_DIMENSIONS;
   const rankingWeights = rankingWeightsFromEnv(env);
+  const lifecycleConfig = lifecycleConfigFromEnv(env);
 
   await app.register(healthRoutes);
   await app.register(memoryRoutes, {
@@ -95,6 +97,7 @@ export async function buildApp(env: Env, deps: BuildAppDeps = {}) {
     rankingWeights,
     candidateLimit: env.MEMORY_CANDIDATE_LIMIT,
     recencyDecayDays: env.MEMORY_RECENCY_DECAY_DAYS,
+    lifecycleConfig,
   });
   await app.register(memoryFormationRoutes, {
     prefix: '/api/v1/memory',

@@ -13,18 +13,28 @@ enum MemoryType {
   PROCEDURAL
 }
 
+enum MemoryStatus {
+  ACTIVE
+  ARCHIVED
+}
+
 model Memory {
-  id         String     @id @default(uuid()) @db.Uuid
-  memoryType MemoryType @map("memory_type")
-  content    String     @db.Text
-  importance Float      @default(0.5)
-  confidence Float      @default(1.0)
-  metadata   Json?
-  embedding  Unsupported("vector(1536)")?
-  createdAt  DateTime   @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt  DateTime   @updatedAt @map("updated_at") @db.Timestamptz(6)
+  id             String       @id @default(uuid()) @db.Uuid
+  memoryType     MemoryType   @map("memory_type")
+  content        String       @db.Text
+  importance     Float        @default(0.5)
+  confidence     Float        @default(1.0)
+  metadata       Json?
+  embedding      Unsupported("vector(1536)")?
+  accessCount    Int          @default(0) @map("access_count")
+  lastAccessedAt DateTime?    @map("last_accessed_at") @db.Timestamptz(6)
+  strength       Float        @default(1.0)
+  status         MemoryStatus @default(ACTIVE)
+  createdAt      DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime     @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   @@index([memoryType])
   @@index([createdAt])
+  @@index([status])
   @@map("memories")
 }

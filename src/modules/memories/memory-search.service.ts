@@ -2,12 +2,13 @@ import { EmbeddingGenerationError, VectorSearchError } from '../../common/errors
 import { assertValidEmbedding } from '../embeddings/embedding.types.js';
 import type { EmbeddingProvider } from '../embeddings/embedding.provider.js';
 import { MemoryRepository } from './memory.repository.js';
-import { fromDbMemoryType } from './memory.types.js';
+import { fromDbMemoryStatus, fromDbMemoryType } from './memory.types.js';
 import type { SearchMemoriesInput } from './memory.schema.js';
 import type { MemoryDto } from './memory.service.js';
 import { mergeCandidates } from './ranking/candidate-merge.js';
 import { rankMemories } from './ranking/memory-ranker.js';
 import type { MemoryRankingWeights } from './ranking/ranking.types.js';
+import type { LifecycleService } from './lifecycle/lifecycle.service.js';
 
 export interface MemorySearchResultDto extends MemoryDto {
   similarity: number;
@@ -34,6 +35,7 @@ export class MemorySearchService {
     private readonly rankingWeights: MemoryRankingWeights,
     private readonly candidateLimit: number,
     private readonly recencyDecayDays: number,
+    private readonly lifecycleService: LifecycleService,
   ) {}
 
   async search(input: SearchMemoriesInput): Promise<SearchMemoriesResult> {
@@ -66,6 +68,15 @@ export class MemorySearchService {
       input.minScore !== undefined ? ranked.filter((r) => r.score >= input.minScore!) : ranked;
     const top = filtered.slice(0, input.limit);
 
+    // Access is recorded (and strength reinforced) only for what's actually
+    // returned here, after ranking/filtering — never for raw candidates — and
+    // `top` already has each memory at most once (mergeCandidates dedupes by
+    // id), so a memory matched by both semantic and keyword retrieval still
+    // counts as exactly one access.
+    await this.lifecycleService.recordAccessAndReinforce(
+      top.map((r) => ({ id: r.candidate.id, strength: r.candidate.strength })),
+    );
+
     return {
       query: input.query,
       memories: top.map((ranked) => ({
@@ -75,6 +86,10 @@ export class MemorySearchService {
         importance: ranked.candidate.importance,
         confidence: ranked.candidate.confidence,
         metadata: ranked.candidate.metadata,
+        accessCount: ranked.candidate.accessCount,
+        lastAccessedAt: ranked.candidate.lastAccessedAt?.toISOString() ?? null,
+        strength: ranked.candidate.strength,
+        status: fromDbMemoryStatus(ranked.candidate.status),
         createdAt: ranked.candidate.createdAt.toISOString(),
         updatedAt: ranked.candidate.updatedAt.toISOString(),
         similarity: ranked.breakdown.semanticScore,

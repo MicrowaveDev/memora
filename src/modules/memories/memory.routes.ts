@@ -5,11 +5,14 @@ import { MemoryController } from './memory.controller.js';
 import { MemoryRepository } from './memory.repository.js';
 import { MemoryService } from './memory.service.js';
 import { MemorySearchService } from './memory-search.service.js';
+import { LifecycleService } from './lifecycle/lifecycle.service.js';
 import type { EmbeddingProvider } from '../embeddings/embedding.provider.js';
 import type { MemoryRankingWeights } from './ranking/ranking.types.js';
+import type { LifecycleConfig } from './lifecycle/lifecycle.types.js';
 import {
   createMemorySchema,
   errorResponseSchema,
+  lifecycleStatsResponseSchema,
   listMemoriesQuerySchema,
   memoryIdParamSchema,
   memoryListResponseSchema,
@@ -25,6 +28,7 @@ export interface MemoryRouteOptions {
   rankingWeights: MemoryRankingWeights;
   candidateLimit: number;
   recencyDecayDays: number;
+  lifecycleConfig: LifecycleConfig;
 }
 
 const memoryRoutes: FastifyPluginAsync<MemoryRouteOptions> = async (
@@ -33,6 +37,7 @@ const memoryRoutes: FastifyPluginAsync<MemoryRouteOptions> = async (
 ) => {
   const repo = new MemoryRepository(app.prisma);
   const service = new MemoryService(repo);
+  const lifecycleService = new LifecycleService(repo, opts.lifecycleConfig);
   const searchService = new MemorySearchService(
     repo,
     opts.embeddingProvider,
@@ -40,8 +45,9 @@ const memoryRoutes: FastifyPluginAsync<MemoryRouteOptions> = async (
     opts.rankingWeights,
     opts.candidateLimit,
     opts.recencyDecayDays,
+    lifecycleService,
   );
-  const controller = new MemoryController(service, searchService);
+  const controller = new MemoryController(service, searchService, lifecycleService);
 
   const server = app.withTypeProvider<ZodTypeProvider>();
 
@@ -61,7 +67,7 @@ const memoryRoutes: FastifyPluginAsync<MemoryRouteOptions> = async (
   server.post('/memories/search', {
     schema: {
       tags: ['memories'],
-      summary: 'Semantic similarity search over memories',
+      summary: 'Hybrid (semantic + keyword) search over active memories',
       body: searchMemoriesSchema,
       response: {
         200: searchMemoriesResponseSchema,
@@ -70,6 +76,17 @@ const memoryRoutes: FastifyPluginAsync<MemoryRouteOptions> = async (
       },
     },
     handler: controller.search,
+  });
+
+  server.get('/memories/lifecycle/stats', {
+    schema: {
+      tags: ['memories', 'lifecycle'],
+      summary: 'Lifecycle statistics across all memories',
+      response: {
+        200: lifecycleStatsResponseSchema,
+      },
+    },
+    handler: controller.lifecycleStats,
   });
 
   server.get('/memories/:id', {
@@ -88,7 +105,7 @@ const memoryRoutes: FastifyPluginAsync<MemoryRouteOptions> = async (
   server.get('/memories', {
     schema: {
       tags: ['memories'],
-      summary: 'List memories',
+      summary: 'List memories (active by default; ?status=archived to inspect archived ones)',
       querystring: listMemoriesQuerySchema,
       response: {
         200: memoryListResponseSchema,
@@ -122,6 +139,32 @@ const memoryRoutes: FastifyPluginAsync<MemoryRouteOptions> = async (
       },
     },
     handler: controller.remove,
+  });
+
+  server.post('/memories/:id/archive', {
+    schema: {
+      tags: ['memories', 'lifecycle'],
+      summary: 'Manually archive a memory (bypasses automatic archive policy)',
+      params: memoryIdParamSchema,
+      response: {
+        200: memoryResponseSchema,
+        404: errorResponseSchema,
+      },
+    },
+    handler: controller.archive,
+  });
+
+  server.post('/memories/:id/restore', {
+    schema: {
+      tags: ['memories', 'lifecycle'],
+      summary: 'Restore an archived memory to active',
+      params: memoryIdParamSchema,
+      response: {
+        200: memoryResponseSchema,
+        404: errorResponseSchema,
+      },
+    },
+    handler: controller.restore,
   });
 };
 

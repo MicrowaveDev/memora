@@ -6,17 +6,18 @@ formation, retrieval, lifecycle management, consolidation and reflection.
 
 ## Current Phase
 
-**Phase 4 — Intelligent Memory Retrieval**
+**Phase 5 — Memory Lifecycle**
 
-Phase 4 turns Phase 3's pure vector search into **hybrid retrieval with deterministic
-reranking**. `POST /api/v1/memories/search` now retrieves candidates two ways in
-parallel — pgvector semantic similarity *and* PostgreSQL full-text keyword search —
-merges them, and ranks the result with a transparent weighted formula over five signals:
-semantic relevance, keyword relevance, importance, confidence, and recency. No LLM and no
-external reranking model is involved in ranking — it's plain, explainable application
-logic. Phases 1–3's APIs are unchanged.
+Phase 5 makes memories evolve instead of sitting as permanent, static rows. Every memory
+now tracks `accessCount`, `lastAccessedAt`, `strength`, and a `status`
+(`active`/`archived`). Being *returned* by hybrid search reinforces a memory — real
+usage nudges its strength up, capped at a maximum. Time works the other way: a memory
+that goes unused for long enough has a lower *effective* strength, computed on demand
+(never stored), and a manual maintenance command (`pnpm memory:lifecycle`) archives
+memories that are simultaneously old, weak, and unimportant. Archiving never deletes —
+it's reversible via `POST /api/v1/memories/:id/restore`. Phases 1–4's APIs are unchanged.
 
-## The Three Questions
+## The Four Questions
 
 This is the core architectural idea behind Memora, worth stating explicitly:
 
@@ -25,10 +26,12 @@ This is the core architectural idea behind Memora, worth stating explicitly:
 | **Memory Formation** (Phase 2) | *"What should we remember?"* | LLM, extraction, classification, importance, confidence |
 | **Semantic Retrieval** (Phase 3) | *"Which memories are semantically related?"* | Embeddings, pgvector |
 | **Intelligent Ranking** (Phase 4) | *"Which relevant memories should come first?"* | Semantic relevance, keyword relevance, importance, confidence, recency |
+| **Memory Lifecycle** (Phase 5) | *"How should memories evolve over time?"* | Access history, reinforcement, temporal decay, archive policy |
 
 Each is a separate concern, owned by a separate part of the codebase, and none of them
 call an LLM to do the others' job — formation never ranks, ranking never re-extracts or
-re-judges what a memory means.
+re-judges what a memory means, and lifecycle never re-decides what a memory means either;
+it only decides whether a memory stays in the active pool.
 
 ## Architecture
 
@@ -112,19 +115,49 @@ PostgreSQL (pgvector column)  →  pgvector cosine similarity search
                      Top-K (+ minScore filter)
 ```
 
+**Phase 5 — lifecycle** (a sibling to ranking, not a step inside it)
+
+```
+                Query
+                  ↓
+          Hybrid Retrieval
+                  ↓
+             Top-K
+                  ↓
+          Record Access          (accessCount += 1, lastAccessedAt = now)
+                  ↓
+            Reinforce            (strength = min(maxStrength, strength + amount))
+                  ↓
+             Memories            (returned to the client)
+
+
+pnpm memory:lifecycle (manual, no scheduler)
+                  ↓
+          Active Memories
+                  ↓
+      Effective Strength         (strength × exp(-ageInDays / decayDays), computed
+                  ↓                only now — never written back to the row)
+           Archive Policy        (weak AND old AND unimportant → archive)
+                  ↓
+              Archived           (status flips; row is never deleted)
+```
+
 Each layer has one job: routes parse HTTP and call the controller, the controller adapts
 HTTP to the service, the service holds business logic, and the repository is the only
-place that talks to Prisma/SQL. The memory formation pipeline and `MemorySearchService`
-both *call* the Memory Repository to retrieve or persist — neither the LLM nor the
-embedding model ever writes to the database directly. **Retrieval and ranking are
-separate steps, not one query**: `MemoryRepository` does exactly two SQL queries per
-search (one semantic, one keyword — see "Avoiding N+1" below), returning full memory rows
-so no per-candidate follow-up queries are needed; everything after that (merging,
-normalizing, scoring, sorting) is plain, unit-tested TypeScript in
-[ranking/](src/modules/memories/ranking/), which knows nothing about SQL. Search does not
-depend on the LLM at all — it only needs the embedding provider and Postgres, so it keeps
-working even if `LLM_API_KEY` is never configured. This keeps future phases (lifecycle,
-consolidation) addable as new services without touching the API layer.
+place that talks to Prisma/SQL. The memory formation pipeline, `MemorySearchService`, and
+`LifecycleService` all *call* the Memory Repository to retrieve or persist — neither the
+LLM nor the embedding model nor the lifecycle policy ever writes to the database
+directly. **Retrieval and ranking are separate steps, not one query**: `MemoryRepository`
+does exactly two SQL queries per search (one semantic, one keyword — see "Avoiding N+1"
+below), returning full memory rows so no per-candidate follow-up queries are needed;
+everything after that (merging, normalizing, scoring, sorting) is plain, unit-tested
+TypeScript in [ranking/](src/modules/memories/ranking/), which knows nothing about SQL.
+Lifecycle policy (reinforcement math, decay, the archive decision) lives the same way in
+[lifecycle/](src/modules/memories/lifecycle/) — pure functions the repository/service
+layer calls, never SQL doing the deciding. Search does not depend on the LLM at all — it
+only needs the embedding provider and Postgres, so it keeps working even if `LLM_API_KEY`
+is never configured. This keeps future phases (conflict resolution, consolidation)
+addable as new services without touching the API layer.
 
 ## Features
 
@@ -188,6 +221,30 @@ consolidation) addable as new services without touching the API layer.
   recency) lives in plain TypeScript with its own unit tests, independent of the HTTP/DB
   layers — see [ranking/](src/modules/memories/ranking/)
 
+**Phase 5 — memory lifecycle**
+- Every memory tracks `accessCount`, `lastAccessedAt`, `strength`, and `status`
+  (`active`/`archived`) — exposed on every memory response
+- Being returned by hybrid search reinforces a memory (`strength` increases, capped at
+  `MEMORY_MAX_STRENGTH`) — a memory matched by both semantic *and* keyword retrieval still
+  counts as exactly one access, never two
+- Retrieval-only reinforcement: strength never influences hybrid ranking itself (see "Why
+  strength isn't a ranking signal" below) — it's a lifecycle signal, not a relevance one
+- Temporal decay is *computed*, never stored: `effectiveStrength = strength ×
+  exp(-ageInDays / MEMORY_DECAY_DAYS)`, evaluated fresh each time lifecycle maintenance
+  runs — which is what makes running it repeatedly safe (see Idempotency below)
+- A configurable, deterministic archive policy (age + weakness + an importance-based
+  protection override) — `pnpm memory:lifecycle` applies it in batches, no scheduler
+- Archived memories are excluded from search and from the default memory list (never
+  deleted) — `GET /api/v1/memories?status=archived` to inspect them,
+  `POST /api/v1/memories/:id/restore` to bring one back
+- `POST /api/v1/memories/:id/archive` for manual control, independent of the automatic
+  policy
+- `GET /api/v1/memories/lifecycle/stats` for a quick active/archived/never-accessed
+  overview
+- Lifecycle policy (`reinforceMemory`, `calculateEffectiveStrength`, `shouldArchive`,
+  `calculateMemoryAgeDays`) is pure, unit-tested TypeScript — see
+  [lifecycle/](src/modules/memories/lifecycle/)
+
 ## Tech Stack
 
 - **Fastify** — fast, low-overhead HTTP server with a first-class plugin/schema system
@@ -239,9 +296,9 @@ used with the `LLM_MODEL` you configure, default `gpt-4o-mini`). Set `EMBEDDING_
 to use `/api/v1/memory/extract-and-save` (it embeds accepted memories) and
 `/api/v1/memories/search` (it embeds the query) — an OpenAI key, used with
 `EMBEDDING_MODEL` (default `text-embedding-3-small`). Everything else — including all of
-Phase 1 — works with no LLM or embedding configuration at all; those endpoints simply
-return a clean error (`MEMORY_EXTRACTION_FAILED` / `EMBEDDING_GENERATION_FAILED`) until a
-key is set.
+Phase 1, and all of lifecycle (Phase 5) — works with no LLM or embedding configuration at
+all; the extraction/search endpoints simply return a clean error
+(`MEMORY_EXTRACTION_FAILED` / `EMBEDDING_GENERATION_FAILED`) until a key is set.
 
 ## Database
 
@@ -319,6 +376,78 @@ fetching each memory individually; merging, normalizing, and ranking all happen 
 the rows already in hand, in [candidate-merge.ts](src/modules/memories/ranking/candidate-merge.ts)
 and [memory-ranker.ts](src/modules/memories/ranking/memory-ranker.ts).
 
+### Memory lifecycle
+
+The `add_memory_lifecycle` migration adds `access_count` (int, default 0),
+`last_accessed_at` (nullable timestamptz), `strength` (float, default 1.0), and `status`
+(`MemoryStatus` enum: `ACTIVE`/`ARCHIVED`, default `ACTIVE`), plus an index on `status`
+since both search and the default list filter on it. Unlike `embedding`, these are all
+ordinary Prisma-typed columns — no `Unsupported(...)`, no raw SQL needed to read or write
+them through the normal Prisma Client. Existing rows got these defaults automatically
+from the column `DEFAULT` clauses; nothing was backfilled by hand, and no data was
+touched or lost.
+
+**`importance` ≠ `confidence` ≠ `strength`.** These are three separate signals that are
+easy to conflate:
+
+| Field | Set by | Answers |
+| --- | --- | --- |
+| `importance` | The memory formation LLM, at creation (Phase 2) | *How significant is this, intrinsically?* |
+| `confidence` | The memory formation LLM, at creation (Phase 2) | *How certain are we this is true?* |
+| `strength` | Actual retrieval, over time (Phase 5) | *How actively has this been used?* |
+
+A memory can be high-importance-low-strength (a critical preference stated once, never
+retrieved since) or low-importance-high-strength (a minor detail that keeps coming up).
+Neither importance nor confidence ever changes after creation; `strength` is the only one
+of the three that evolves.
+
+**Why strength isn't a ranking signal.** It would be tempting to add `strength` as a
+sixth weighted signal in Phase 4's hybrid ranking — but retrieval *causes* reinforcement,
+so using strength to influence what gets retrieved next would create a feedback loop
+(frequently retrieved → stronger → ranked higher → retrieved more often → stronger...)
+that has nothing to do with actual relevance to the query. So in Phase 5, strength
+controls lifecycle (whether a memory stays active) and nothing else; Phase 4's ranking
+signals (semantic, keyword, importance, confidence, recency) are unchanged.
+
+**Idempotency, by construction.** `pnpm memory:lifecycle` never writes a decayed
+`strength` value back to a row — `effectiveStrength` is computed fresh, in memory, every
+time maintenance runs, from `strength` (only ever changed by real reinforcement) and
+`lastAccessedAt`/`createdAt` (only changed by real access or memory creation). Running
+maintenance twice in a row with no time passing and no new retrievals therefore
+recomputes the exact same `effectiveStrength` both times and makes the exact same archive
+decisions — there's no accumulated-decay bug to have, because nothing about decay is ever
+persisted. The only write maintenance makes is `status = ARCHIVED` for memories that
+cross the threshold, which is itself naturally idempotent (already-archived memories
+aren't in the active pool to re-evaluate).
+
+Run it manually:
+
+```bash
+pnpm memory:lifecycle
+```
+
+```text
+Memory lifecycle maintenance
+
+Processed: 100
+Reinforced: 0
+Archived: 4
+Skipped: 96
+
+Lifecycle maintenance complete.
+```
+
+("Reinforced" is always 0 here — maintenance only decays/archives; reinforcement happens
+exclusively through actual retrieval, a separate code path, shown above in Architecture.)
+
+Configure the policy via `.env` (see `.env.example`): `MEMORY_REINFORCEMENT_AMOUNT` /
+`MEMORY_MAX_STRENGTH` control reinforcement; `MEMORY_DECAY_DAYS` controls how fast
+effective strength fades; `MEMORY_ARCHIVE_AFTER_DAYS` /
+`MEMORY_ARCHIVE_STRENGTH_THRESHOLD` gate the archive decision on age and weakness
+together (both must hold); `MEMORY_IMPORTANCE_PROTECTION_THRESHOLD` is a hard override —
+a memory at or above it is never auto-archived, regardless of age or strength;
+`MEMORY_LIFECYCLE_BATCH_SIZE` controls how many archive decisions are written per batch.
+
 ### Backfilling embeddings
 
 Memories created before Phase 3, or through the plain `POST /api/v1/memories` endpoint
@@ -352,10 +481,11 @@ curl -X POST http://localhost:3000/api/v1/memories \
   }'
 ```
 
-**List memories**
+**List memories** (active by default)
 
 ```bash
 curl "http://localhost:3000/api/v1/memories?limit=20&offset=0"
+curl "http://localhost:3000/api/v1/memories?status=archived"   # inspect archived ones
 ```
 
 **Get a memory**
@@ -378,6 +508,23 @@ curl -X PATCH http://localhost:3000/api/v1/memories/<MEMORY_ID> \
 
 ```bash
 curl -X DELETE http://localhost:3000/api/v1/memories/<MEMORY_ID>
+```
+
+**Archive / restore a memory (manual lifecycle control)**
+
+```bash
+curl -X POST http://localhost:3000/api/v1/memories/<MEMORY_ID>/archive
+curl -X POST http://localhost:3000/api/v1/memories/<MEMORY_ID>/restore
+```
+
+**Lifecycle statistics**
+
+```bash
+curl http://localhost:3000/api/v1/memories/lifecycle/stats
+```
+
+```json
+{ "active": 42, "archived": 8, "neverAccessed": 10, "averageAccessCount": 3.4 }
 ```
 
 **Extract candidate memories from a conversation (preview, does not persist)**
@@ -447,6 +594,10 @@ curl -X POST http://localhost:3000/api/v1/memories/search \
       "content": "The user prefers TypeScript for backend development.",
       "importance": 0.9,
       "confidence": 0.98,
+      "accessCount": 4,
+      "lastAccessedAt": "...",
+      "strength": 1.2,
+      "status": "active",
       "similarity": 0.43,
       "score": 0.55,
       "scoreBreakdown": {
@@ -462,6 +613,12 @@ curl -X POST http://localhost:3000/api/v1/memories/search \
   ]
 }
 ```
+
+Note: `accessCount`/`strength`/`lastAccessedAt` in a search response reflect the memory's
+state *as read*, before this search's own reinforcement is applied — the increment lands
+in the database as part of this same request, but showing up next time you fetch that
+memory rather than in this response. This avoids a second round-trip just to reflect a
+side effect back into its own response.
 
 ## Why Hybrid Retrieval?
 
@@ -554,6 +711,20 @@ scoring formula), plus deterministic tie-breaking and min-max normalization edge
 independently testable is what makes it possible to state, with certainty, "given these
 inputs, this is the score" — not something you can claim about an LLM reranker.
 
+Lifecycle ([lifecycle/](src/modules/memories/lifecycle/)) follows the same split. Unit
+tests cover the pure policy functions directly — reinforcement, effective-strength decay
+at various ages, and the archive decision (weak+old+unimportant archives; recent doesn't;
+still-strong doesn't; importance-protected doesn't, even if old and weak) — with no HTTP
+layer or database involved. Integration tests then exercise the real thing end to end
+against Postgres: a memory returned by search actually gains `accessCount`/`strength` on
+its *next* fetch; a memory matched by both semantic and keyword retrieval still counts as
+one access, not two; archived memories disappear from search and the default list but
+stay in the database and reappear via `?status=archived` or after `/restore`; and —
+importantly — running `LifecycleService.runMaintenance()` twice in a row archives nothing
+new the second time, directly demonstrating the idempotency guarantee described in
+Database above (since `createdAt`/`lastAccessedAt` are otherwise fixed once a memory
+exists, these tests backdate them directly via Prisma to simulate age without waiting).
+
 ## Development
 
 ```bash
@@ -565,14 +736,14 @@ pnpm build   # type-check and compile to dist/
 
 ## Future Roadmap
 
-Phase 4 intentionally stops at ranking already-stored memories — it doesn't decide when a
-memory should stop mattering. The recency *signal* here (a ranking input) is deliberately
-not memory lifecycle *decay* (removing, archiving, or discounting a memory over time) —
-that's Phase 5. Phase 4 also still returns raw ranked memories, not an LLM-generated
-answer (that's agent integration/RAG, out of scope until Phase 8). Planned future phases:
+Phase 5 intentionally stops at *individual* memory lifecycle — it never compares memories
+to each other. If two stored memories directly contradict (e.g. "user prefers MongoDB"
+and, six months later, "user prefers PostgreSQL"), Phase 5 has no opinion: both simply
+exist, aging and reinforcing independently, and hybrid search may return either or both.
+Noticing contradictions, deciding one supersedes the other, and merging near-duplicate
+memories into one is explicitly Phase 6's job, not this one. Planned future phases:
 
 ```
-Phase 5 — Memory Lifecycle
 Phase 6 — Conflict Resolution + Consolidation
 Phase 7 — Memory Graph + Reflection
 Phase 8 — Agent Integration + Evaluation

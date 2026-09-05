@@ -1,7 +1,14 @@
 import { Prisma } from '../../prisma-client.js';
 import type { PrismaClient } from '../../prisma-client.js';
-import { toDbMemoryType } from './memory.types.js';
-import type { KeywordCandidateRow, MemoryRow, MemorySearchRow, MemoryType } from './memory.types.js';
+import { toDbMemoryStatus, toDbMemoryType } from './memory.types.js';
+import type {
+  KeywordCandidateRow,
+  MemoryRow,
+  MemorySearchRow,
+  MemoryStatus,
+  MemoryType,
+} from './memory.types.js';
+import type { LifecycleCandidate, LifecycleStats } from './lifecycle/lifecycle.types.js';
 
 export interface CreateMemoryData {
   memoryType: MemoryType;
@@ -21,6 +28,7 @@ export interface UpdateMemoryData {
 
 export interface ListMemoriesFilter {
   memoryType?: MemoryType;
+  status: MemoryStatus;
   limit: number;
   offset: number;
 }
@@ -31,13 +39,19 @@ export interface SimilarMemoriesOptions {
   memoryType?: MemoryType;
 }
 
+export interface ReinforcementUpdate {
+  id: string;
+  newStrength: number;
+}
+
 /** pgvector expects a text literal like "[0.1,0.2,0.3]", cast via `::vector`. */
 function toVectorLiteral(embedding: number[]): string {
   return JSON.stringify(embedding);
 }
 
 const MEMORY_ROW_COLUMNS = Prisma.sql`id, memory_type AS "memoryType", content, importance,
-  confidence, metadata, created_at AS "createdAt", updated_at AS "updatedAt"`;
+  confidence, metadata, access_count AS "accessCount", last_accessed_at AS "lastAccessedAt",
+  strength, status, created_at AS "createdAt", updated_at AS "updatedAt"`;
 
 export class MemoryRepository {
   constructor(private readonly prisma: PrismaClient) {}
@@ -59,7 +73,10 @@ export class MemoryRepository {
   }
 
   async findMany(filter: ListMemoriesFilter) {
-    const where = filter.memoryType ? { memoryType: toDbMemoryType(filter.memoryType) } : {};
+    const where = {
+      status: toDbMemoryStatus(filter.status),
+      ...(filter.memoryType && { memoryType: toDbMemoryType(filter.memoryType) }),
+    };
 
     const [items, total] = await Promise.all([
       this.prisma.memory.findMany({
@@ -93,8 +110,21 @@ export class MemoryRepository {
     return this.prisma.memory.delete({ where: { id } });
   }
 
+  /** Manual, unconditional status flips — bypass lifecycle policy entirely,
+   * since these represent an explicit human/API decision, not automatic
+   * maintenance (see lifecycle.service.ts for the policy-driven path). */
+  archive(id: string) {
+    return this.prisma.memory.update({ where: { id }, data: { status: 'ARCHIVED' } });
+  }
+
+  restore(id: string) {
+    return this.prisma.memory.update({ where: { id }, data: { status: 'ACTIVE' } });
+  }
+
   /** Creates a memory and its embedding atomically. Raw SQL is required because
-   * `embedding` is a Prisma `Unsupported` type and has no ORM-level write path. */
+   * `embedding` is a Prisma `Unsupported` type and has no ORM-level write path.
+   * Lifecycle columns (accessCount, strength, status) are left to their DB
+   * defaults — every new memory starts identically regardless of creation path. */
   async createWithEmbedding(data: CreateMemoryData, embedding: number[]): Promise<MemoryRow> {
     const rows = await this.prisma.$queryRaw<MemoryRow[]>`
       INSERT INTO "memories" (id, memory_type, content, importance, confidence, metadata, embedding, created_at, updated_at)
@@ -129,6 +159,8 @@ export class MemoryRepository {
     `;
   }
 
+  /** Archived memories are always excluded from semantic/keyword retrieval —
+   * unlike the plain list endpoint, there's no override to include them here. */
   async findSimilarMemories(
     embedding: number[],
     options: SimilarMemoriesOptions,
@@ -146,6 +178,7 @@ export class MemoryRepository {
       SELECT ${MEMORY_ROW_COLUMNS}, 1 - (embedding <=> ${vectorLiteral}::vector) AS similarity
       FROM "memories"
       WHERE embedding IS NOT NULL
+      AND status = 'ACTIVE'
       ${memoryTypeFilter}
       ${similarityFilter}
       ORDER BY embedding <=> ${vectorLiteral}::vector
@@ -154,7 +187,8 @@ export class MemoryRepository {
   }
 
   /** PostgreSQL full-text search over `content` only (no metadata/JSON search —
-   * kept simple per spec). Backed by a GIN index on the same expression. */
+   * kept simple per spec). Backed by a GIN index on the same expression.
+   * Archived memories are always excluded (see findSimilarMemories). */
   async findKeywordCandidates(
     query: string,
     options: { limit: number; memoryType?: MemoryType },
@@ -168,9 +202,72 @@ export class MemoryRepository {
         ts_rank(to_tsvector('english', content), plainto_tsquery('english', ${query})) AS "keywordScore"
       FROM "memories"
       WHERE to_tsvector('english', content) @@ plainto_tsquery('english', ${query})
+      AND status = 'ACTIVE'
       ${memoryTypeFilter}
       ORDER BY "keywordScore" DESC
       LIMIT ${options.limit}
     `;
+  }
+
+  /** Records exactly one access per memory and applies its (already-computed,
+   * per-memory) reinforced strength — a single batched UPDATE regardless of how
+   * many memories were returned. The caller computes `newStrength` via the pure
+   * `reinforceMemory` policy function first, so this is the one place that
+   * formula's result gets persisted (no second, conflicting implementation of
+   * the reinforcement math lives in SQL). */
+  async recordAccessAndReinforce(updates: ReinforcementUpdate[], now: Date): Promise<void> {
+    if (updates.length === 0) {
+      return;
+    }
+    const valuesSql = Prisma.join(
+      updates.map((u) => Prisma.sql`(${u.id}::uuid, ${u.newStrength}::float8)`),
+      ', ',
+    );
+    await this.prisma.$executeRaw`
+      UPDATE "memories" AS m
+      SET access_count = m.access_count + 1,
+          last_accessed_at = ${now},
+          strength = v.new_strength
+      FROM (VALUES ${valuesSql}) AS v(id, new_strength)
+      WHERE m.id = v.id
+    `;
+  }
+
+  /** Full snapshot of every ACTIVE memory's lifecycle-relevant fields, for the
+   * maintenance command to evaluate. One query, not paginated reads, so
+   * archiving rows mid-run can't shift an OFFSET-based page (see backfill
+   * script for the same reasoning at Phase 3). Batching for archive writes
+   * happens in lifecycle.service.ts, in memory over this array. */
+  async findActiveForLifecycle(): Promise<LifecycleCandidate[]> {
+    return this.prisma.memory.findMany({
+      where: { status: 'ACTIVE' },
+      select: { id: true, importance: true, strength: true, lastAccessedAt: true, createdAt: true },
+    });
+  }
+
+  async archiveMany(ids: string[]): Promise<number> {
+    if (ids.length === 0) {
+      return 0;
+    }
+    const result = await this.prisma.memory.updateMany({
+      where: { id: { in: ids } },
+      data: { status: 'ARCHIVED' },
+    });
+    return result.count;
+  }
+
+  async getLifecycleStats(): Promise<LifecycleStats> {
+    const [active, archived, neverAccessed, avg] = await Promise.all([
+      this.prisma.memory.count({ where: { status: 'ACTIVE' } }),
+      this.prisma.memory.count({ where: { status: 'ARCHIVED' } }),
+      this.prisma.memory.count({ where: { lastAccessedAt: null } }),
+      this.prisma.memory.aggregate({ _avg: { accessCount: true } }),
+    ]);
+    return {
+      active,
+      archived,
+      neverAccessed,
+      averageAccessCount: avg._avg.accessCount ?? 0,
+    };
   }
 }

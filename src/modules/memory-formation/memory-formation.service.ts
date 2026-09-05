@@ -101,6 +101,7 @@ export class MemoryFormationService {
   ): Promise<boolean> {
     const { items } = await this.memoryService.listMemories({
       memoryType: candidate.memoryType,
+      status: 'active',
       limit: DEDUP_SCAN_LIMIT,
       offset: 0,
     });

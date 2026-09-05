@@ -9,6 +9,10 @@ function rowFields(row: MemoryRow): Omit<RankingCandidate, 'semanticSimilarity' 
     importance: row.importance,
     confidence: row.confidence,
     metadata: row.metadata,
+    accessCount: row.accessCount,
+    lastAccessedAt: row.lastAccessedAt,
+    strength: row.strength,
+    status: row.status,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   };

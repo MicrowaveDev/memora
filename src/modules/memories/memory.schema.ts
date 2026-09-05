@@ -1,8 +1,10 @@
 import { z } from 'zod';
 
 export const MEMORY_TYPES = ['semantic', 'episodic', 'procedural'] as const;
+export const MEMORY_STATUSES = ['active', 'archived'] as const;
 
 export const memoryTypeSchema = z.enum(MEMORY_TYPES);
+export const memoryStatusSchema = z.enum(MEMORY_STATUSES);
 
 export const createMemorySchema = z.object({
   memoryType: memoryTypeSchema,
@@ -32,6 +34,9 @@ export const updateMemorySchema = z
 
 export const listMemoriesQuerySchema = z.object({
   memoryType: memoryTypeSchema.optional(),
+  // Defaults to active — archived memories are opt-in via ?status=archived,
+  // never mixed in by default (see also: search, which always excludes them).
+  status: memoryStatusSchema.default('active'),
   limit: z.coerce.number().int().min(1).max(100).default(20),
   offset: z.coerce.number().int().min(0).default(0),
 });
@@ -47,6 +52,11 @@ export const memoryResponseSchema = z.object({
   importance: z.number(),
   confidence: z.number(),
   metadata: z.record(z.unknown()).nullable(),
+  // Lifecycle (Phase 5) — see README for how these differ from importance/confidence.
+  accessCount: z.number().int(),
+  lastAccessedAt: z.string().datetime().nullable(),
+  strength: z.number(),
+  status: memoryStatusSchema,
   createdAt: z.string().datetime(),
   updatedAt: z.string().datetime(),
 });
@@ -91,6 +101,13 @@ export const memorySearchResultSchema = memoryResponseSchema.extend({
 export const searchMemoriesResponseSchema = z.object({
   query: z.string(),
   memories: z.array(memorySearchResultSchema),
+});
+
+export const lifecycleStatsResponseSchema = z.object({
+  active: z.number().int(),
+  archived: z.number().int(),
+  neverAccessed: z.number().int(),
+  averageAccessCount: z.number(),
 });
 
 export const errorResponseSchema = z.object({

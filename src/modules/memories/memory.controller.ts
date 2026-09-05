@@ -7,11 +7,13 @@ import type {
 } from './memory.schema.js';
 import { MemoryService } from './memory.service.js';
 import type { MemorySearchService } from './memory-search.service.js';
+import type { LifecycleService } from './lifecycle/lifecycle.service.js';
 
 export class MemoryController {
   constructor(
     private readonly service: MemoryService,
     private readonly searchService: MemorySearchService,
+    private readonly lifecycleService: LifecycleService,
   ) {}
 
   create = async (
@@ -61,5 +63,22 @@ export class MemoryController {
       'memory operation',
     );
     return reply.send(result);
+  };
+
+  archive = async (req: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) => {
+    const memory = await this.lifecycleService.archiveMemory(req.params.id);
+    req.log.info({ operation: 'archive', memoryId: memory.id }, 'memory operation');
+    return reply.send(memory);
+  };
+
+  restore = async (req: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) => {
+    const memory = await this.lifecycleService.restoreMemory(req.params.id);
+    req.log.info({ operation: 'restore', memoryId: memory.id }, 'memory operation');
+    return reply.send(memory);
+  };
+
+  lifecycleStats = async (_req: FastifyRequest, reply: FastifyReply) => {
+    const stats = await this.lifecycleService.getStats();
+    return reply.send(stats);
   };
 }

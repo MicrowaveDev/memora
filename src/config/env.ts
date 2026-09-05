@@ -21,6 +21,13 @@ const envSchema = z
     MEMORY_RECENCY_WEIGHT: z.coerce.number().min(0).default(0.1),
     MEMORY_CANDIDATE_LIMIT: z.coerce.number().int().min(1).max(500).default(20),
     MEMORY_RECENCY_DECAY_DAYS: z.coerce.number().positive().default(30),
+    MEMORY_REINFORCEMENT_AMOUNT: z.coerce.number().positive().default(0.05),
+    MEMORY_MAX_STRENGTH: z.coerce.number().positive().default(2.0),
+    MEMORY_DECAY_DAYS: z.coerce.number().positive().default(30),
+    MEMORY_ARCHIVE_AFTER_DAYS: z.coerce.number().positive().default(90),
+    MEMORY_ARCHIVE_STRENGTH_THRESHOLD: z.coerce.number().min(0).max(1).default(0.25),
+    MEMORY_IMPORTANCE_PROTECTION_THRESHOLD: z.coerce.number().min(0).max(1).default(0.8),
+    MEMORY_LIFECYCLE_BATCH_SIZE: z.coerce.number().int().positive().default(100),
   })
   .superRefine((data, ctx) => {
     const sum =

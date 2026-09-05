@@ -18,7 +18,8 @@
     "prisma:migrate": "prisma migrate dev",
     "prisma:deploy": "prisma migrate deploy",
     "prisma:generate": "prisma generate",
-    "memory:backfill": "tsx scripts/backfill-embeddings.ts"
+    "memory:backfill": "tsx scripts/backfill-embeddings.ts",
+    "memory:lifecycle": "tsx scripts/lifecycle-maintenance.ts"
   },
   "pnpm": {
     "onlyBuiltDependencies": ["@prisma/client", "@prisma/engines", "esbuild", "prisma"]

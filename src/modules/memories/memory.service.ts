@@ -2,7 +2,7 @@ import { Prisma } from '../../prisma-client.js';
 import { NotFoundError } from '../../common/errors/app-error.js';
 import type { CreateMemoryInput, ListMemoriesQuery, UpdateMemoryInput } from './memory.schema.js';
 import { MemoryRepository } from './memory.repository.js';
-import { fromDbMemoryType, type MemoryRow } from './memory.types.js';
+import { fromDbMemoryStatus, fromDbMemoryType, type MemoryRow } from './memory.types.js';
 
 export interface MemoryDto {
   id: string;
@@ -11,6 +11,10 @@ export interface MemoryDto {
   importance: number;
   confidence: number;
   metadata: unknown;
+  accessCount: number;
+  lastAccessedAt: string | null;
+  strength: number;
+  status: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -22,18 +26,24 @@ export interface MemoryListDto {
   offset: number;
 }
 
-const toDto = (memory: MemoryRow): MemoryDto => ({
+/** Exported so LifecycleService (archive/restore) can return the same DTO
+ * shape without a second, divergent Row→DTO mapping. */
+export const toMemoryDto = (memory: MemoryRow): MemoryDto => ({
   id: memory.id,
   memoryType: fromDbMemoryType(memory.memoryType),
   content: memory.content,
   importance: memory.importance,
   confidence: memory.confidence,
   metadata: memory.metadata,
+  accessCount: memory.accessCount,
+  lastAccessedAt: memory.lastAccessedAt?.toISOString() ?? null,
+  strength: memory.strength,
+  status: fromDbMemoryStatus(memory.status),
   createdAt: memory.createdAt.toISOString(),
   updatedAt: memory.updatedAt.toISOString(),
 });
 
-function isPrismaNotFound(err: unknown): boolean {
+export function isPrismaNotFound(err: unknown): boolean {
   return err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2025';
 }
 
@@ -42,7 +52,7 @@ export class MemoryService {
 
   async createMemory(input: CreateMemoryInput): Promise<MemoryDto> {
     const memory = await this.repo.create(input);
-    return toDto(memory);
+    return toMemoryDto(memory);
   }
 
   /** Used by the memory formation pipeline for accepted, non-duplicate candidates.
@@ -53,7 +63,7 @@ export class MemoryService {
     embedding: number[],
   ): Promise<MemoryDto> {
     const memory = await this.repo.createWithEmbedding(input, embedding);
-    return toDto(memory);
+    return toMemoryDto(memory);
   }
 
   async getMemory(id: string): Promise<MemoryDto> {
@@ -61,13 +71,13 @@ export class MemoryService {
     if (!memory) {
       throw new NotFoundError('MEMORY_NOT_FOUND', 'Memory not found.');
     }
-    return toDto(memory);
+    return toMemoryDto(memory);
   }
 
   async listMemories(query: ListMemoriesQuery): Promise<MemoryListDto> {
     const { items, total } = await this.repo.findMany(query);
     return {
-      items: items.map(toDto),
+      items: items.map(toMemoryDto),
       total,
       limit: query.limit,
       offset: query.offset,
@@ -77,7 +87,7 @@ export class MemoryService {
   async updateMemory(id: string, input: UpdateMemoryInput): Promise<MemoryDto> {
     try {
       const memory = await this.repo.update(id, input);
-      return toDto(memory);
+      return toMemoryDto(memory);
     } catch (err) {
       if (isPrismaNotFound(err)) {
         throw new NotFoundError('MEMORY_NOT_FOUND', 'Memory not found.');

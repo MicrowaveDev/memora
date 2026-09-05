@@ -1,4 +1,7 @@
-import type { MemoryType as PrismaMemoryType } from '../../../prisma-client.js';
+import type {
+  MemoryStatus as PrismaMemoryStatus,
+  MemoryType as PrismaMemoryType,
+} from '../../../prisma-client.js';
 
 export interface MemoryRankingWeights {
   semantic: number;
@@ -27,6 +30,13 @@ export interface RankingCandidate {
   metadata: unknown;
   createdAt: Date;
   updatedAt: Date;
+  /** Lifecycle (Phase 5) fields carried through as display-only pass-through
+   * data — NOT a ranking signal (see README: strength intentionally does not
+   * influence hybrid ranking, to avoid a frequently-retrieved feedback loop). */
+  accessCount: number;
+  lastAccessedAt: Date | null;
+  strength: number;
+  status: PrismaMemoryStatus;
   /** Raw pgvector cosine similarity, 0 if this candidate had no semantic match. */
   semanticSimilarity: number;
   /** ts_rank normalized (min-max) against the keyword result set, 0 if no keyword match. */
