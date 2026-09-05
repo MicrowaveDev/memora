@@ -14,6 +14,8 @@ import { AppError } from './common/errors/app-error.js';
 import healthRoutes from './health/health.routes.js';
 import memoryRoutes from './modules/memories/memory.routes.js';
 import memoryFormationRoutes from './modules/memory-formation/memory-formation.routes.js';
+import graphRoutes from './modules/graph/graph.routes.js';
+import reflectionRoutes from './modules/reflection/reflection.routes.js';
 import { OpenAIProvider } from './modules/memory-formation/openai-provider.js';
 import type { LLMProvider } from './modules/memory-formation/llm-provider.js';
 import { OpenAIEmbeddingProvider } from './modules/embeddings/openai-embedding.provider.js';
@@ -109,6 +111,13 @@ export async function buildApp(env: Env, deps: BuildAppDeps = {}) {
     embeddingDimensions,
     conflictCandidateLimit: env.MEMORY_CONFLICT_CANDIDATE_LIMIT,
     conflictConfidenceThreshold: env.MEMORY_CONFLICT_CONFIDENCE_THRESHOLD,
+  });
+  await app.register(graphRoutes, { prefix: '/api/v1' });
+  await app.register(reflectionRoutes, {
+    prefix: '/api/v1',
+    llmProvider,
+    embeddingProvider,
+    embeddingDimensions,
   });
 
   return app;

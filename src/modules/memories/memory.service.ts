@@ -2,7 +2,12 @@ import { Prisma } from '../../prisma-client.js';
 import { NotFoundError } from '../../common/errors/app-error.js';
 import type { CreateMemoryInput, ListMemoriesQuery, UpdateMemoryInput } from './memory.schema.js';
 import { MemoryRepository } from './memory.repository.js';
-import { fromDbMemoryStatus, fromDbMemoryType, type MemoryRow } from './memory.types.js';
+import {
+  fromDbMemoryOrigin,
+  fromDbMemoryStatus,
+  fromDbMemoryType,
+  type MemoryRow,
+} from './memory.types.js';
 
 export interface MemoryDto {
   id: string;
@@ -15,6 +20,7 @@ export interface MemoryDto {
   lastAccessedAt: string | null;
   strength: number;
   status: string;
+  origin: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -39,6 +45,7 @@ export const toMemoryDto = (memory: MemoryRow): MemoryDto => ({
   lastAccessedAt: memory.lastAccessedAt?.toISOString() ?? null,
   strength: memory.strength,
   status: fromDbMemoryStatus(memory.status),
+  origin: fromDbMemoryOrigin(memory.origin),
   createdAt: memory.createdAt.toISOString(),
   updatedAt: memory.updatedAt.toISOString(),
 });

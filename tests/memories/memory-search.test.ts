@@ -3,6 +3,7 @@ import type { FastifyInstance } from 'fastify';
 import { buildTestApp, prisma, resetDb } from '../setup.js';
 import { FakeLLMProvider } from '../memory-formation/fake-llm-provider.js';
 import { FakeEmbeddingProvider } from '../../src/modules/embeddings/fake-embedding.provider.js';
+import { MemoryRepository } from '../../src/modules/memories/memory.repository.js';
 
 const EMBEDDING_DIMENSIONS = 1536;
 const SEARCH = '/api/v1/memories/search';
@@ -400,6 +401,71 @@ describe('Hybrid memory search', () => {
       await createPlain('semantic', 'The user prefers TypeScript.');
       const res = await app.inject({ method: 'POST', url: SEARCH, payload: { query: 'TypeScript' } });
       expect(res.json().memories[0].scoreBreakdown).toBeUndefined();
+    });
+  });
+
+  describe('origin (Phase 7)', () => {
+    const memoryRepo = new MemoryRepository(prisma);
+    const embeddingProvider = new FakeEmbeddingProvider(EMBEDDING_DIMENSIONS);
+
+    async function createOrigin(content: string, origin: 'user_stated' | 'llm_derived') {
+      const embedding = await embeddingProvider.embed(content);
+      return memoryRepo.createWithEmbedding(
+        { memoryType: 'semantic', content, importance: 0.6, confidence: 0.9, origin },
+        embedding,
+      );
+    }
+
+    it('exposes origin: user_stated on a plain search result', async () => {
+      await createOrigin('The user prefers TypeScript for backend development.', 'user_stated');
+      const res = await app.inject({
+        method: 'POST',
+        url: SEARCH,
+        payload: { query: 'What language does the user prefer for backend work?' },
+      });
+      expect(res.json().memories[0].origin).toBe('user_stated');
+    });
+
+    it('exposes origin: llm_derived on a reflection-shaped search result, and keeps reflections searchable', async () => {
+      await createOrigin(
+        'The user is focused on TypeScript-based backend development with PostgreSQL.',
+        'llm_derived',
+      );
+      const res = await app.inject({
+        method: 'POST',
+        url: SEARCH,
+        payload: { query: 'What language does the user prefer for backend work?' },
+      });
+      expect(res.json().memories).toHaveLength(1);
+      expect(res.json().memories[0].origin).toBe('llm_derived');
+    });
+
+    it('does not let the origin penalty overwhelm a genuinely more relevant LLM_DERIVED memory', async () => {
+      const query = 'What does the user use for backend development?';
+      await createOrigin('The user enjoys hiking on weekends.', 'user_stated'); // barely relevant
+      await createOrigin('The user uses TypeScript and PostgreSQL for backend development.', 'llm_derived'); // highly relevant
+
+      const res = await app.inject({ method: 'POST', url: SEARCH, payload: { query } });
+      const body = res.json();
+      expect(body.memories[0].origin).toBe('llm_derived');
+    });
+
+    it('applies only a modest penalty: a USER_STATED memory edges out an equally-relevant LLM_DERIVED one', async () => {
+      const content = 'The user uses TypeScript and PostgreSQL for backend development.';
+      await createOrigin(content, 'llm_derived');
+      await createOrigin(content, 'user_stated');
+
+      const res = await app.inject({
+        method: 'POST',
+        url: SEARCH,
+        payload: { query: 'What does the user use for backend development?', includeScores: true },
+      });
+      const body = res.json();
+      expect(body.memories).toHaveLength(2);
+      expect(body.memories[0].origin).toBe('user_stated');
+      // Modest: the two scores stay close despite the tie-break.
+      const [first, second] = body.memories;
+      expect(first.score - second.score).toBeLessThan(0.1);
     });
   });
 });

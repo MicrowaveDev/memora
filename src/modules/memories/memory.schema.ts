@@ -2,9 +2,14 @@ import { z } from 'zod';
 
 export const MEMORY_TYPES = ['semantic', 'episodic', 'procedural'] as const;
 export const MEMORY_STATUSES = ['active', 'archived', 'superseded'] as const;
+// Phase 7: who/what asserted this memory. Not settable via the public create/
+// update APIs — only internal code paths (reflection) may produce LLM_DERIVED,
+// so this invariant can't be bypassed by a caller. See README "Memory Origin".
+export const MEMORY_ORIGINS = ['user_stated', 'llm_derived'] as const;
 
 export const memoryTypeSchema = z.enum(MEMORY_TYPES);
 export const memoryStatusSchema = z.enum(MEMORY_STATUSES);
+export const memoryOriginSchema = z.enum(MEMORY_ORIGINS);
 
 export const createMemorySchema = z.object({
   memoryType: memoryTypeSchema,
@@ -57,6 +62,9 @@ export const memoryResponseSchema = z.object({
   lastAccessedAt: z.string().datetime().nullable(),
   strength: z.number(),
   status: memoryStatusSchema,
+  // Phase 7: user_stated (default, every Phase 1-6 memory) vs llm_derived
+  // (a Phase 7 reflection) — see README "Memory Origin".
+  origin: memoryOriginSchema,
   createdAt: z.string().datetime(),
   updatedAt: z.string().datetime(),
 });

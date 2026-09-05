@@ -6,9 +6,13 @@ import type { MemoryRelationshipType as PrismaRelationshipType } from '../../pri
 export const LLM_RELATIONSHIP_TYPES = ['supersedes', 'refines', 'coexists'] as const;
 export type LLMRelationshipType = (typeof LLM_RELATIONSHIP_TYPES)[number];
 
-/** All relationship types that can exist in storage — adds CONSOLIDATES, which
- * only the consolidation flow creates (never an LLM conflict-analysis choice). */
-export const RELATIONSHIP_TYPES = [...LLM_RELATIONSHIP_TYPES, 'consolidates'] as const;
+/** All relationship types that can exist in storage — adds CONSOLIDATES and
+ * DERIVED_FROM (Phase 7 reflection provenance), neither of which is ever an
+ * LLM conflict-analysis choice; both are system-assigned when their owning
+ * flow (consolidation, reflection) persists its result. This is the single
+ * place the app-facing (lowercase) relationship type strings are defined —
+ * the graph and reflection modules both reuse it rather than redefining it. */
+export const RELATIONSHIP_TYPES = [...LLM_RELATIONSHIP_TYPES, 'consolidates', 'derived_from'] as const;
 export type RelationshipType = (typeof RELATIONSHIP_TYPES)[number];
 
 export const toDbRelationshipType = (type: RelationshipType): PrismaRelationshipType =>

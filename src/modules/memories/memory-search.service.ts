@@ -2,7 +2,7 @@ import { EmbeddingGenerationError, VectorSearchError } from '../../common/errors
 import { assertValidEmbedding } from '../embeddings/embedding.types.js';
 import type { EmbeddingProvider } from '../embeddings/embedding.provider.js';
 import { MemoryRepository } from './memory.repository.js';
-import { fromDbMemoryStatus, fromDbMemoryType } from './memory.types.js';
+import { fromDbMemoryOrigin, fromDbMemoryStatus, fromDbMemoryType } from './memory.types.js';
 import type { SearchMemoriesInput } from './memory.schema.js';
 import type { MemoryDto } from './memory.service.js';
 import { mergeCandidates } from './ranking/candidate-merge.js';
@@ -90,6 +90,7 @@ export class MemorySearchService {
         lastAccessedAt: ranked.candidate.lastAccessedAt?.toISOString() ?? null,
         strength: ranked.candidate.strength,
         status: fromDbMemoryStatus(ranked.candidate.status),
+        origin: fromDbMemoryOrigin(ranked.candidate.origin),
         createdAt: ranked.candidate.createdAt.toISOString(),
         updatedAt: ranked.candidate.updatedAt.toISOString(),
         similarity: ranked.breakdown.semanticScore,

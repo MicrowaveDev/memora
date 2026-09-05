@@ -6,25 +6,25 @@ formation, retrieval, lifecycle management, consolidation and reflection.
 
 ## Current Phase
 
-**Phase 6 — Conflict Resolution & Memory Consolidation**
+**Phase 7 — Memory Graph & Reflection**
 
-Phase 5 let memories evolve individually; Phase 6 lets memories interact. When a new
-memory is created, it's compared against a handful of similar existing memories (reusing
-Phase 3's semantic retrieval), and an LLM classifies how the two relate:
-`SUPERSEDES` (the new one replaces the old), `REFINES` (the new one adds detail without
-invalidating the old), or `COEXISTS` (both stay true). The LLM never touches the
-database — it only proposes a classification, which the application validates (a
-confidence threshold, a check that the "new" memory really is the newer one for
-`SUPERSEDES`) before persisting anything. A `SUPERSEDES` relationship flips the older
-memory to a new `SUPERSEDED` status — distinct from `ARCHIVED`: archived means "faded
-from lifecycle disuse," superseded means "replaced by newer, conflicting information, but
-still historically true." Phase 6 also adds explicit consolidation
-(`POST /api/v1/memories/consolidate`): given a caller-chosen set of active memories, an
-LLM merges them into one clearer memory, and the sources are archived (not deleted) with
-a `CONSOLIDATES` relationship recording where the new memory came from. Phases 1–5's APIs
-are unchanged.
+Phase 6 gave memories pairwise relationships; Phase 7 treats those relationships as a
+graph and adds a new kind of memory: one the system derives itself. `GET
+/api/v1/memories/:id/graph` runs a bounded breadth-first traversal over
+`MemoryRelationship` — still plain PostgreSQL, no graph database — to answer "what's
+connected to this memory, out to N hops?", while the simpler `GET
+/api/v1/memories/:id/related` answers "what's directly connected?" via one-hop
+relationship edges (not semantic search). `POST /api/v1/memories/reflect` asks the
+existing LLM to find a higher-level pattern across a bounded set of memories (either
+given explicitly, or gathered by expanding the graph around one seed memory) and,
+conservatively, either produces a new memory or explicitly declines. Every memory now
+carries an `origin`: `USER_STATED` (everything from Phases 1–6, and the default) or
+`LLM_DERIVED` (a Phase 7 reflection) — a reflection is never disguised as a fact the user
+actually said, its provenance is recorded as `DERIVED_FROM` relationships back to its
+evidence, and it can never be used as evidence for another reflection (no recursive
+inference chains). Phases 1–6's APIs are unchanged.
 
-## The Five Questions
+## The Six Questions
 
 This is the core architectural idea behind Memora, worth stating explicitly:
 
@@ -35,12 +35,15 @@ This is the core architectural idea behind Memora, worth stating explicitly:
 | **Intelligent Ranking** (Phase 4) | *"Which relevant memories should come first?"* | Semantic relevance, keyword relevance, importance, confidence, recency |
 | **Memory Lifecycle** (Phase 5) | *"How should memories evolve over time?"* | Access history, reinforcement, temporal decay, archive policy |
 | **Conflict Resolution** (Phase 6) | *"How do memories interact with each other?"* | LLM classification, relationship types, confidence threshold, consolidation |
+| **Memory Graph & Reflection** (Phase 7) | *"What's connected to this memory, and what pattern do those connections suggest?"* | Bounded BFS over MemoryRelationship, LLM pattern-finding, origin provenance |
 
 Each is a separate concern, owned by a separate part of the codebase, and none of them
 call an LLM to do the others' job — formation never ranks, ranking never re-extracts or
 re-judges what a memory means, lifecycle never re-decides what a memory means (it only
-decides whether a memory stays in the active pool), and conflict resolution never
-re-ranks or re-decays — it only decides how two memories relate to each other.
+decides whether a memory stays in the active pool), conflict resolution never re-ranks or
+re-decays — it only decides how two memories relate to each other — and the graph never
+invents a relationship or a memory; it only traverses what conflict resolution,
+consolidation, and reflection already created.
 
 ## Architecture
 
@@ -193,6 +196,62 @@ memory otherwise). Consolidation is the opposite: the LLM call and the embedding
 have to succeed *before* the transaction starts, so a failure at either step leaves the
 source memories completely untouched — no half-consolidated state is possible.
 
+**Phase 7 — memory graph + reflection** (PostgreSQL only — no graph database; reuses
+Phase 2's LLM Provider, Phase 3's embedding provider, and Phase 6's `MemoryRelationship`)
+
+```
+GET /memories/:id/graph?depth=2&maxNodes=50
+                  ↓
+   Fetch root memory                (included regardless of its own status)
+                  ↓
+   ┌─────────────────────────────────────────────────────────┐
+   │ Bounded BFS, one level (frontier) at a time:             │
+   │   batch-fetch relationships touching the whole frontier  │
+   │   batch-fetch candidate neighbor memories                │
+   │   keep only ACTIVE ones, sorted, capped at maxNodes      │
+   │   repeat until depth reached, maxNodes reached, or        │
+   │   the frontier runs out                                  │
+   └─────────────────────────────────────────────────────────┘
+                  ↓
+   nodes = every memory visited; relationships = every edge
+   whose both endpoints ended up in `nodes`
+
+
+GET /memories/:id/related?limit=10
+                  ↓
+   One-hop MemoryRelationship lookup (not semantic search) → ACTIVE neighbors only
+
+
+POST /memories/reflect  { memoryIds: [...] }  or  { memoryIds: [seedId], includeGraph: true }
+                  ↓
+   includeGraph? ──yes──→ bounded graph traversal from seedId → keep ACTIVE + USER_STATED nodes
+                  ↓ no                                                    ↓
+   Load + validate memories  (exist, ACTIVE, USER_STATED — never a prior reflection)
+                  ↓
+   Reflection Analyzer  (prompt + existing LLM Provider) → {reflection: {...}} or {reflection: null}
+                  ↓
+   reflection: null?  ──yes──→  200, nothing persisted — "no pattern" beats an invented one
+                  ↓ no
+   Verify evidenceMemoryIds ⊆ supplied memories
+                  ↓
+   Generate embedding for the reflection content   (before any transaction begins)
+                  ↓
+   Transaction: create memory (origin=LLM_DERIVED, status=ACTIVE)
+              + DERIVED_FROM relationship to each cited evidence memory
+              (source memories are never modified — unlike consolidation, nothing is archived)
+```
+
+The graph is not a new data structure — it's `MemoryRelationship`, the same table Phase 6
+writes to, read back with an application-layer traversal instead of a fixed one-hop query.
+A relationship is stored with a fixed direction (source = newer/derived, target = older/
+source — see schema.prisma), but graph traversal treats every edge as navigable both
+ways: starting from B and finding "A SUPERSEDES B" still reaches A. The stored direction
+is preserved in the response either way, so a caller can always tell which end is which.
+Reflection failure modes mirror consolidation's: the LLM call and the embedding both have
+to succeed before the transaction starts, so a failure at either step leaves every source
+memory completely untouched. Unlike consolidation, though, source memories are never
+archived or modified at all — a reflection is additive, not a replacement.
+
 Each layer has one job: routes parse HTTP and call the controller, the controller adapts
 HTTP to the service, the service holds business logic, and the repository is the only
 place that talks to Prisma/SQL. The memory formation pipeline, `MemorySearchService`, and
@@ -211,7 +270,11 @@ is never configured. Conflict resolution and consolidation ([conflicts/](src/mod
 [consolidation/](src/modules/consolidation/)) followed the same pattern when Phase 6
 added them: new services that call the existing Memory Repository and the existing
 `LLMProvider` interface (memory formation's — not a second, conflict-specific one),
-without touching the API layer that came before them.
+without touching the API layer that came before them. Phase 7's graph
+([graph/](src/modules/graph/)) and reflection ([reflection/](src/modules/reflection/))
+modules follow the exact same rule — `GraphRepository` adds exactly one new query
+(batch-fetch relationships for a set of ids), everything else is the existing
+`MemoryRepository`, the existing `LLMProvider`, and the existing `EmbeddingProvider`.
 
 ## Features
 
@@ -321,6 +384,31 @@ without touching the API layer that came before them.
   database write happens, so a failure leaves the sources completely untouched
 - Self-relationships and duplicate (source, target, type) relationships are rejected —
   both at the application level and via a database `CHECK`/unique constraint backstop
+
+**Phase 7 — memory graph & reflection**
+- `GET /api/v1/memories/:id/graph?depth&maxNodes` — bounded BFS over `MemoryRelationship`
+  (still plain PostgreSQL, no graph database), traversing both incoming and outgoing edges,
+  excluding ARCHIVED/SUPERSEDED memories, immune to cycles, and batched per BFS level
+  (not one query per node) — hard caps `depth<=5`, `maxNodes<=200`
+- `GET /api/v1/memories/:id/related?limit` — direct one-hop neighbors via explicit
+  `MemoryRelationship` edges; unlike search, this never touches embeddings
+- New `origin` field on every memory: `USER_STATED` (default; every Phase 1-6 memory) or
+  `LLM_DERIVED` (a reflection) — not settable via the create/update APIs, so a caller can
+  never mint a fact that looks user-stated but isn't
+- `POST /api/v1/memories/reflect` — derive one higher-level, LLM-generated pattern from a
+  bounded set of `ACTIVE`, `USER_STATED` memories (2-20, explicit, or expanded from one
+  seed memory's bounded graph neighborhood via `includeGraph`); conservative by design —
+  the model may decline (`{"reflection": null}`) rather than invent a pattern
+- Every reflection records `DERIVED_FROM` relationships back to the exact evidence memory
+  ids the model cited (validated as a subset of the supplied memories, never trusted
+  blindly) — provenance is queryable the same way any other relationship is
+- Recursive reflection is rejected outright: a memory with `origin: LLM_DERIVED` can never
+  be supplied (or graph-expanded into) as reflection evidence
+- Reflection failure (LLM error, or embedding failure after a successful LLM call) leaves
+  every source memory untouched — no partial reflection is ever persisted
+- Search exposes `origin` on every result, and applies a small (5%) score multiplier to
+  `LLM_DERIVED` results so a `USER_STATED` memory wins a near-tie without a reflection
+  that's genuinely more relevant ever being buried
 
 ## Tech Stack
 
@@ -551,6 +639,37 @@ Both are reversible via `POST /api/v1/memories/:id/restore` and both are inspect
 sources, which are archived (not superseded) — consolidation isn't a conflict, it's a
 deliberate merge.
 
+### Memory graph, origin, and reflection
+
+The `add_memory_origin_and_derived_from` migration adds a `MemoryOrigin` enum
+(`USER_STATED`/`LLM_DERIVED`) and an `origin` column on `memories` (default
+`USER_STATED`, so every pre-Phase-7 row — and every plain `POST /memories` row going
+forward — is unaffected), plus a `DERIVED_FROM` value on the existing
+`MemoryRelationshipType` enum. No new table: the "memory graph" is just
+`MemoryRelationship`, read back with an application-layer bounded BFS
+([graph/](src/modules/graph/)) instead of a fixed one-hop query — see Architecture above
+for why a graph database was never necessary here.
+
+**`USER_STATED` vs. `LLM_DERIVED`** — this is a provenance distinction, not a lifecycle
+one (a reflection can still be archived, superseded, or searched like any other memory):
+
+| Origin | Set by | Meaning |
+| --- | --- | --- |
+| `USER_STATED` | Default; every Phase 1-6 memory | The user (or a conversation) actually said this |
+| `LLM_DERIVED` | Only the reflection flow (`POST /memories/reflect`) | The system inferred this pattern from other memories |
+
+`origin` is never accepted as input on `POST /memories` or `PATCH /memories/:id` — the
+only code path that can produce `LLM_DERIVED` is `ReflectionRepository.persistReflection`,
+so this invariant can't be bypassed through the public API. A reflection's provenance is
+exactly its `DERIVED_FROM` relationships (source = the reflection, target = each evidence
+memory it cites) — queryable through the same `GET /api/v1/memories/:id/relationships`
+(Phase 6) or `GET /api/v1/memories/:id/graph` (Phase 7) endpoints used for every other
+relationship type, not a separate provenance table. **Reflections are not authoritative
+facts**: they're conservative, evidence-linked *hypotheses* about a pattern — hence the
+small ranking penalty in search (see Features above) and the hard rule that a reflection
+can never be cited as evidence for another reflection (checked directly against `origin`,
+not inferred).
+
 ### Backfilling embeddings
 
 Memories created before Phase 3, or through the plain `POST /api/v1/memories` endpoint
@@ -780,6 +899,108 @@ All ids must exist and be `active`; the response's `memory` is a brand-new recor
 `<ID_1>`/`<ID_2>` are now `archived` (never deleted) with `CONSOLIDATES` relationships to
 the new memory recording the merge.
 
+**Explore a memory's graph neighborhood (bounded BFS)**
+
+```bash
+curl "http://localhost:3000/api/v1/memories/<MEMORY_ID>/graph?depth=2&maxNodes=50"
+```
+
+```json
+{
+  "rootMemoryId": "<MEMORY_ID>",
+  "depth": 2,
+  "nodes": [
+    { "id": "...", "memoryType": "semantic", "content": "...", "importance": 0.8, "confidence": 0.95, "status": "active", "origin": "user_stated" }
+  ],
+  "relationships": [
+    { "id": "...", "sourceMemoryId": "...", "targetMemoryId": "...", "relationshipType": "refines", "confidence": 0.91, "reason": "..." }
+  ]
+}
+```
+
+`depth` (default 2, max 5) and `maxNodes` (default 50, max 200) are hard caps — traversal
+is always bounded, never a full-graph walk. The root memory is always included regardless
+of its own status; every other node must be `active`, or it's excluded and never expanded
+further. A relationship is stored with one fixed direction (see Database above) but is
+traversed in both directions, so starting from either end of an edge finds the other.
+
+**Directly related memories (one hop, no semantic search)**
+
+```bash
+curl "http://localhost:3000/api/v1/memories/<MEMORY_ID>/related?limit=10"
+```
+
+```json
+{
+  "memoryId": "<MEMORY_ID>",
+  "relatedMemories": [
+    {
+      "memory": { "id": "...", "content": "...", "memoryType": "semantic" },
+      "relationship": { "type": "refines", "confidence": 0.91, "reason": "..." }
+    }
+  ]
+}
+```
+
+Unlike `/graph`, this never traverses beyond one hop and never touches embeddings — it's
+a direct read of `MemoryRelationship` rows connected to this memory, active neighbors only.
+
+**Derive a reflection from a bounded set of memories**
+
+```bash
+curl -X POST http://localhost:3000/api/v1/memories/reflect \
+  -H "Content-Type: application/json" \
+  -d '{
+    "memoryIds": ["<ID_1>", "<ID_2>", "<ID_3>"]
+  }'
+```
+
+```json
+{
+  "memory": {
+    "id": "<REFLECTION_ID>",
+    "memoryType": "semantic",
+    "origin": "llm_derived",
+    "content": "The user prefers TypeScript-based backend development and is currently working with Fastify and PostgreSQL.",
+    "importance": 0.78,
+    "confidence": 0.86,
+    "status": "active",
+    "...": "..."
+  },
+  "evidence": [
+    { "id": "<ID_1>", "content": "I prefer TypeScript for backend development." },
+    { "id": "<ID_2>", "content": "I am building services using Fastify." },
+    { "id": "<ID_3>", "content": "I moved my backend from MongoDB to PostgreSQL." }
+  ]
+}
+```
+
+All supplied ids (2-20, no duplicates) must exist, be `active`, and be `user_stated` — a
+reflection can never be built from another reflection. `evidence` lists exactly the
+memories the model actually cited to support its claim (validated as a subset of what was
+supplied — an id the model didn't actually receive is rejected, not trusted), which is
+also exactly what the new memory's `DERIVED_FROM` relationships point to. The model may
+decline instead of inventing a pattern:
+
+```json
+{ "memory": null, "reason": "The selected memories do not contain a meaningful common pattern." }
+```
+
+(returned as `200`, not an error — declining is a correct outcome, not a failure).
+
+Instead of listing `memoryIds` explicitly, expand one seed memory's bounded graph
+neighborhood and reflect on whatever `active`, `user_stated` memories that neighborhood
+contains:
+
+```bash
+curl -X POST http://localhost:3000/api/v1/memories/reflect \
+  -H "Content-Type: application/json" \
+  -d '{ "memoryIds": ["<SEED_ID>"], "includeGraph": true, "depth": 2, "maxNodes": 20 }'
+```
+
+This runs the same bounded BFS as `/graph`, then reflects once on the eligible result —
+it never recurses, and never generates a reflection for every node in that neighborhood.
+
 ## Why Hybrid Retrieval?
 
 Vector similarity alone has a real weakness: exact terminology. If a memory says *"The
@@ -904,6 +1125,33 @@ required atomicity cases explicitly: an LLM failure and an embedding failure aft
 LLM succeeds each leave the source memories completely untouched and create no new row —
 proving there's no code path where a partial consolidation can exist.
 
+Graph tests ([tests/graph/](tests/graph/)) build small, exact relationship topologies
+directly via Prisma (a chain, a star, a cycle, a pair linked by two different relationship
+types at once) rather than going through any LLM-driven flow, since graph traversal
+correctness needs deterministic, hand-specified edges — not realistic content. They cover
+depth limiting, `maxNodes` limiting (root always kept), cycle safety, no duplicate nodes,
+traversal in both directions over a single fixed-direction edge, ARCHIVED/SUPERSEDED
+exclusion, invalid `depth`/`maxNodes` rejection, and a 404 for a nonexistent root — plus
+`/related`'s narrower one-hop behavior and its `limit` parameter. Reflection tests
+([tests/reflection/](tests/reflection/)) extend the same `FakeLLMProvider` dispatch
+pattern with a third prompt marker (`"Memories:"`), and cover: a successful reflection's
+shape (`semantic`, `llm_derived`, embedded, `DERIVED_FROM` relationships to exactly its
+cited evidence); evidence-id validation (an id the model wasn't actually given is
+rejected); every source-validity rule (`ARCHIVED`/`SUPERSEDED`/`LLM_DERIVED` sources all
+rejected, the last one checked both generically and against an actual prior reflection
+end-to-end); both required atomicity cases (LLM failure, embedding failure after LLM
+success — each leaves the database completely unchanged); the empty-reflection path
+persisting nothing; and request-shape validation (duplicate ids, below-minimum,
+above-maximum, and the `includeGraph` mode's exactly-one-seed-id rule). The
+`includeGraph` tests additionally capture the actual prompt text sent to the LLM to
+assert *which* memories were and weren't included — proving depth/maxNodes bounds and the
+ACTIVE+USER_STATED filter are applied to the expanded evidence pool, not just documented.
+Finally, a few origin-focused cases in `memory-search.test.ts` insert a `llm_derived`
+memory directly (via `MemoryRepository.createWithEmbedding`, bypassing `/reflect` entirely
+for speed) to prove search exposes `origin` on every result, reflections remain fully
+searchable, and the small origin ranking penalty only breaks near-ties — a genuinely more
+relevant `llm_derived` result still outranks a barely-relevant `user_stated` one.
+
 ## Development
 
 ```bash
@@ -915,16 +1163,16 @@ pnpm build   # type-check and compile to dist/
 
 ## Future Roadmap
 
-Phase 6 intentionally stops at *pairwise* relationships and explicit, caller-triggered
-consolidation — it has no opinion about multi-hop structure (e.g. "A supersedes B, which
-refines C") beyond what `GET /:id/relationships` exposes one hop at a time, and nothing
-proactively decides *when* memories should be consolidated — a caller always chooses the
-`memoryIds`. Traversing and visualizing the full relationship graph, and an agent (or
-scheduled job) proactively deciding what to reflect on or consolidate without being told
-which memories to look at, is explicitly Phase 7's job, not this one. Planned future
-phases:
+Phase 7 intentionally stops at *one bounded, explicitly-triggered* graph traversal or
+reflection per request — nothing decides on its own *when* to explore the graph or
+generate a reflection, and a reflection is never chained into another reflection (see
+Part 9's recursion guard). There's also no ranked/weighted graph traversal (a relationship
+with `confidence: 0.51` and one with `confidence: 0.99` are equally traversable today) and
+no visualization layer — `/graph`'s JSON is shaped for one, but building it is explicitly
+out of scope here. An agent that decides for itself when to call `/reflect`, walks the
+graph to answer multi-hop questions unprompted, or runs reflection on a schedule is
+explicitly Phase 8's job, not this one. Planned future phase:
 
 ```
-Phase 7 — Memory Graph + Reflection
 Phase 8 — Agent Integration + Evaluation
 ```

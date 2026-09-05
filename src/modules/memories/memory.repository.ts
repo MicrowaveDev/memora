@@ -1,8 +1,9 @@
 import { Prisma } from '../../prisma-client.js';
 import type { PrismaClient } from '../../prisma-client.js';
-import { toDbMemoryStatus, toDbMemoryType } from './memory.types.js';
+import { toDbMemoryOrigin, toDbMemoryStatus, toDbMemoryType } from './memory.types.js';
 import type {
   KeywordCandidateRow,
+  MemoryOrigin,
   MemoryRow,
   MemorySearchRow,
   MemoryStatus,
@@ -16,6 +17,9 @@ export interface CreateMemoryData {
   importance: number;
   confidence: number;
   metadata?: Record<string, unknown> | null;
+  /** Defaults to 'user_stated' — only the reflection flow passes 'llm_derived'
+   * explicitly. Every Phase 1-6 caller is unaffected by this field existing. */
+  origin?: MemoryOrigin;
 }
 
 export interface UpdateMemoryData {
@@ -51,7 +55,7 @@ function toVectorLiteral(embedding: number[]): string {
 
 const MEMORY_ROW_COLUMNS = Prisma.sql`id, memory_type AS "memoryType", content, importance,
   confidence, metadata, access_count AS "accessCount", last_accessed_at AS "lastAccessedAt",
-  strength, status, created_at AS "createdAt", updated_at AS "updatedAt"`;
+  strength, status, origin, created_at AS "createdAt", updated_at AS "updatedAt"`;
 
 /** Also accepts a Prisma transaction client, so other modules (e.g.
  * consolidation) can do `new MemoryRepository(tx)` inside their own
@@ -137,7 +141,7 @@ export class MemoryRepository {
    * defaults — every new memory starts identically regardless of creation path. */
   async createWithEmbedding(data: CreateMemoryData, embedding: number[]): Promise<MemoryRow> {
     const rows = await this.prisma.$queryRaw<MemoryRow[]>`
-      INSERT INTO "memories" (id, memory_type, content, importance, confidence, metadata, embedding, created_at, updated_at)
+      INSERT INTO "memories" (id, memory_type, content, importance, confidence, metadata, embedding, origin, created_at, updated_at)
       VALUES (
         gen_random_uuid(),
         ${toDbMemoryType(data.memoryType)}::"MemoryType",
@@ -146,6 +150,7 @@ export class MemoryRepository {
         ${data.confidence},
         ${JSON.stringify(data.metadata ?? null)}::jsonb,
         ${toVectorLiteral(embedding)}::vector,
+        ${toDbMemoryOrigin(data.origin ?? 'user_stated')}::"MemoryOrigin",
         NOW(),
         NOW()
       )
