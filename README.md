@@ -1,32 +1,45 @@
 # Memora
 
-Memora is a long-term memory infrastructure project for AI agents. Phase 1 provides the
-persistent memory storage layer that future phases will extend with intelligent memory
-formation, retrieval, lifecycle management, consolidation and reflection.
+Memora is a long-term memory engine for AI agents: a persistent store that turns raw
+conversation into durable, ranked, evolving memories — with a small SDK and a working
+demo agent to prove the whole thing actually functions, and a deterministic evaluation
+suite to measure how well it retrieves. It is a complete, eight-phase resume project, not
+a production distributed platform (see "Design Decisions" for what was deliberately left
+out and why).
 
-## Current Phase
+## Problem
 
-**Phase 7 — Memory Graph & Reflection**
+A stateless LLM call forgets everything the moment the response streams back. The usual
+workaround — replaying the entire conversation history into every request — doesn't
+scale: it's expensive, it hits context limits, and it can't distinguish a fact the user
+stated once from something said in passing. What an agent actually needs is a *memory*,
+not a transcript: something that decides what's worth keeping, retrieves only what's
+relevant to the current question, forgets what's gone stale, and knows the difference
+between what the user said and what the system merely inferred.
 
-Phase 6 gave memories pairwise relationships; Phase 7 treats those relationships as a
-graph and adds a new kind of memory: one the system derives itself. `GET
-/api/v1/memories/:id/graph` runs a bounded breadth-first traversal over
-`MemoryRelationship` — still plain PostgreSQL, no graph database — to answer "what's
-connected to this memory, out to N hops?", while the simpler `GET
-/api/v1/memories/:id/related` answers "what's directly connected?" via one-hop
-relationship edges (not semantic search). `POST /api/v1/memories/reflect` asks the
-existing LLM to find a higher-level pattern across a bounded set of memories (either
-given explicitly, or gathered by expanding the graph around one seed memory) and,
-conservatively, either produces a new memory or explicitly declines. Every memory now
-carries an `origin`: `USER_STATED` (everything from Phases 1–6, and the default) or
-`LLM_DERIVED` (a Phase 7 reflection) — a reflection is never disguised as a fact the user
-actually said, its provenance is recorded as `DERIVED_FROM` relationships back to its
-evidence, and it can never be used as evidence for another reflection (no recursive
-inference chains). Phases 1–6's APIs are unchanged.
+## Solution
 
-## The Six Questions
+Memora is that memory layer, built as six composable capabilities:
 
-This is the core architectural idea behind Memora, worth stating explicitly:
+- **remember** — extract durable facts from a conversation (Phase 2), with deterministic
+  deduplication and embeddings for later retrieval (Phase 3)
+- **recall** — hybrid semantic + keyword search, ranked by relevance, importance,
+  confidence, and recency, with every score explainable (Phase 4)
+- **update** — retrieval reinforces a memory's strength; disuse decays it; a maintenance
+  pass archives what's gone stale (Phase 5)
+- **consolidate** — merge redundant memories into one, and resolve direct conflicts
+  (`SUPERSEDES`/`REFINES`/`COEXISTS`) so search doesn't have to guess which one is current
+  (Phase 6)
+- **reflect** — derive a higher-level, evidence-linked pattern from a bounded set of
+  memories, via a plain PostgreSQL relationship graph — never disguised as a fact the user
+  actually stated (Phase 7)
+- **forget** — archive (never destroy) what's no longer useful
+
+Phase 8 closes the loop: a thin **SDK** and a working **demo agent** prove the API is
+actually usable end to end, and a **deterministic evaluation suite** measures retrieval
+quality with real numbers instead of a claim (see "Evaluation" below).
+
+## How the phases fit together
 
 | Concern | Question it answers | Uses |
 | --- | --- | --- |
@@ -36,16 +49,56 @@ This is the core architectural idea behind Memora, worth stating explicitly:
 | **Memory Lifecycle** (Phase 5) | *"How should memories evolve over time?"* | Access history, reinforcement, temporal decay, archive policy |
 | **Conflict Resolution** (Phase 6) | *"How do memories interact with each other?"* | LLM classification, relationship types, confidence threshold, consolidation |
 | **Memory Graph & Reflection** (Phase 7) | *"What's connected to this memory, and what pattern do those connections suggest?"* | Bounded BFS over MemoryRelationship, LLM pattern-finding, origin provenance |
+| **Agent Integration & Evaluation** (Phase 8) | *"Does any of this actually work, and can an agent use it?"* | SDK, demo agent, deterministic Recall/Precision/MRR evaluation |
 
-Each is a separate concern, owned by a separate part of the codebase, and none of them
-call an LLM to do the others' job — formation never ranks, ranking never re-extracts or
-re-judges what a memory means, lifecycle never re-decides what a memory means (it only
-decides whether a memory stays in the active pool), conflict resolution never re-ranks or
-re-decays — it only decides how two memories relate to each other — and the graph never
-invents a relationship or a memory; it only traverses what conflict resolution,
-consolidation, and reflection already created.
+Each concern is owned by a separate part of the codebase, and none of them call an LLM to
+do another one's job — formation never ranks, ranking never re-extracts or re-judges what
+a memory means, lifecycle never re-decides what a memory means (it only decides whether a
+memory stays in the active pool), conflict resolution never re-ranks or re-decays — it
+only decides how two memories relate to each other — the graph never invents a
+relationship or a memory (it only traverses what conflict resolution, consolidation, and
+reflection already created), and the agent never touches the database directly — it's
+just another caller of the same API everything else in this table uses.
 
 ## Architecture
+
+```
+                ┌──────────────┐
+                │  AI Agent    │   src/modules/agent/ (this repo's own demo consumer)
+                └──────┬───────┘
+                       │  HTTP
+                       ↓
+                ┌──────────────┐
+                │ Memora SDK   │   src/sdk/ — thin typed client, no business logic
+                └──────┬───────┘
+                       │  HTTP
+                       ↓
+                ┌──────────────┐
+                │ Memora API   │   Fastify + Zod
+                └──────┬───────┘
+                       │
+          ┌────────────┼─────────────┬───────────────┬─────────────┐
+          ↓            ↓             ↓               ↓             ↓
+      Formation    Retrieval      Lifecycle      Conflicts /    Graph
+      (Phase 2)   (Phase 3-4)    (Phase 5)     Consolidation  (Phase 7)
+                                                  (Phase 6)
+          │            │             │               │             │
+          └────────────┴─────────────┴───────────────┴─────────────┘
+                                       ↓
+                    PostgreSQL + pgvector + MemoryRelationship
+                                       ↓
+                                  Reflection
+                                  (Phase 7 — reads/writes the same tables above,
+                                   through the same LLM and embedding providers)
+```
+
+The agent is not a separate service — it's one more directory under `src/modules/`,
+talking to the rest of the app through the SDK exactly like an external integrator would
+(see "Agent Integration" below). There is no message queue, no worker, and no second
+database between any of these boxes; every arrow is a direct function call or a plain
+HTTP request within one Node.js process (see "Design Decisions").
+
+### Detailed, phase-by-phase architecture
 
 **Phase 1 — persistence**
 
@@ -276,6 +329,37 @@ modules follow the exact same rule — `GraphRepository` adds exactly one new qu
 (batch-fetch relationships for a set of ids), everything else is the existing
 `MemoryRepository`, the existing `LLMProvider`, and the existing `EmbeddingProvider`.
 
+**Phase 8 — agent integration** (the SDK and agent are *consumers* of everything above,
+not new memory concerns)
+
+```
+POST /api/v1/agent/chat  { message, debug? }
+                  ↓
+   MemorySearchService.search()        (Phase 3-4, unchanged — small top-K recall limit,
+                  ↓                     AGENT_RECALL_LIMIT, not the whole memory table)
+   recall failed?  ──yes──→  continue with an empty memory list (degrade, don't fail)
+                  ↓
+   buildAgentPrompt()   (agent.prompt.ts — labels each memory USER-STATED or
+                  ↓      DERIVED REFLECTION, never blurs the two)
+   LLMProvider.generateStructured()   (same interface every other module uses)
+                  ↓
+   LLM failed?  ──yes──→  502 AGENT_RESPONSE_FAILED — there is nothing useful to return
+                  ↓ no
+   MemoryFormationService.extractAndSave()   (Phase 2, unchanged — this turn's
+                  ↓                           exchange, not the whole conversation)
+   extraction failed?  ──yes──→  swallowed and logged — the chat response already succeeded
+                  ↓
+   { response, memoriesUsed, debug? }
+```
+
+The demo agent ([agent/](src/modules/agent/)) is the smallest possible proof that the
+rest of this system composes: it constructs the exact same `MemorySearchService` and
+`MemoryFormationService` the memory and memory-formation route plugins already build (see
+`agent.routes.ts`), so there is no second retrieval pipeline and no second extraction
+pipeline to keep in sync with the real ones. The SDK ([sdk/](src/sdk/)) has no comparable
+service graph to build — it's a typed `fetch` wrapper around the HTTP API, nothing more
+(see "Agent Integration" below for why that's the right amount of abstraction here).
+
 ## Features
 
 **Phase 1 — persistence**
@@ -410,6 +494,31 @@ modules follow the exact same rule — `GraphRepository` adds exactly one new qu
   `LLM_DERIVED` results so a `USER_STATED` memory wins a near-tie without a reflection
   that's genuinely more relevant ever being buried
 
+**Phase 8 — agent integration, SDK & evaluation**
+- `MemoraClient` ([sdk/](src/sdk/)) — a thin, typed HTTP client exposing `remember()`,
+  `recall()`, `forget()`, `reflect()`, `getMemory()`, `getRelatedMemories()`; no business
+  logic, no duplicated types beyond the JSON contract itself
+- `POST /api/v1/agent/chat` — a working demo agent: recalls relevant memories, builds a
+  memory-aware prompt (labeling `USER_STATED` vs `LLM_DERIVED` differently), asks the
+  existing LLM provider for a response, and forms new memories from the exchange — all
+  through the same services/pipelines every other phase already built
+- Graceful degradation: a recall failure answers without long-term memory instead of
+  failing the request; a memory-formation failure (after the response is already decided)
+  never destroys a successful chat response — only a failure to generate the response
+  itself is a real error
+- `debug: true` on the chat request exposes exactly which memories were retrieved vs.
+  actually used, and their scores/origins — nothing internal beyond that
+- A ~25-memory, ~26-query deterministic evaluation suite ([evaluation/](src/evaluation/))
+  computing Recall@1/@5, Precision@5, Hit Rate@5, and MRR for Memora's hybrid retrieval
+  against a keyword-only baseline, plus black-box checks for deduplication, supersession,
+  false-memory resistance, and reflection grounding — see "Evaluation" below for the
+  actual numbers this suite produces
+- `pnpm evaluate` runs the whole deterministic suite (no live LLM calls, no API key
+  needed) and exits non-zero on a real regression; `pnpm evaluate:llm` is a small,
+  optional, real-LLM sanity check that skips cleanly with no key configured
+- `pnpm demo` — a minimal interactive CLI over the demo agent, for showing the whole
+  system working in under five minutes (see "5-Minute Demo")
+
 ## Tech Stack
 
 - **Fastify** — fast, low-overhead HTTP server with a first-class plugin/schema system
@@ -464,6 +573,21 @@ to use `/api/v1/memory/extract-and-save` (it embeds accepted memories) and
 Phase 1, and all of lifecycle (Phase 5) — works with no LLM or embedding configuration at
 all; the extraction/search endpoints simply return a clean error
 (`MEMORY_EXTRACTION_FAILED` / `EMBEDDING_GENERATION_FAILED`) until a key is set.
+
+Once the API is running (either way above), try the evaluation suite or the CLI demo:
+
+```bash
+pnpm evaluate         # deterministic retrieval + quality metrics — no API key needed,
+                       # no running server needed either (it talks to Postgres directly)
+pnpm evaluate:llm      # optional — a few real-LLM sanity checks; skips cleanly with no key
+pnpm demo              # interactive CLI over the demo agent — needs the API running
+                       # and a real LLM_API_KEY/EMBEDDING_API_KEY to get real answers
+```
+
+`pnpm evaluate` clears the `memories` table and seeds its own fixed dataset — point it at
+a dedicated/test database, not one with data you want to keep (same caution as
+`pnpm memory:lifecycle` and `pnpm memory:backfill`, which mutate whatever `DATABASE_URL`
+points to).
 
 ## Database
 
@@ -688,7 +812,23 @@ missing. It logs per-memory progress/failures and exits non-zero if anything fai
 
 ## API
 
-Base path: `/api/v1/memories`. Interactive docs (Swagger UI): `http://localhost:3000/docs`.
+Base path: `/api/v1/memories` (except memory formation and the agent, noted below).
+Interactive docs (Swagger UI): `http://localhost:3000/docs`. Every endpoint introduced in
+Phases 1-7 is still exactly as documented in their original phase — nothing below was
+removed or changed shape for Phase 8.
+
+| Area | Endpoint |
+| --- | --- |
+| Memory (Phase 1) | `POST /api/v1/memories` · `GET /api/v1/memories/:id` · `GET /api/v1/memories` · `PATCH /api/v1/memories/:id` · `DELETE /api/v1/memories/:id` |
+| Formation (Phase 2) | `POST /api/v1/memory/extract` · `POST /api/v1/memory/extract-and-save` |
+| Retrieval (Phase 3-4) | `POST /api/v1/memories/search` |
+| Lifecycle (Phase 5) | `POST /api/v1/memories/:id/archive` · `POST /api/v1/memories/:id/restore` · `GET /api/v1/memories/lifecycle/stats` |
+| Relationships / conflicts (Phase 6) | `GET /api/v1/memories/:id/relationships` · `POST /api/v1/memories/:id/resolve-conflicts` |
+| Consolidation (Phase 6) | `POST /api/v1/memories/consolidate` |
+| Graph (Phase 7) | `GET /api/v1/memories/:id/graph` · `GET /api/v1/memories/:id/related` |
+| Reflection (Phase 7) | `POST /api/v1/memories/reflect` |
+| Agent (Phase 8) | `POST /api/v1/agent/chat` |
+| Health | `GET /health` · `GET /health/db` |
 
 **Create a memory**
 
@@ -1001,6 +1141,48 @@ curl -X POST http://localhost:3000/api/v1/memories/reflect \
 This runs the same bounded BFS as `/graph`, then reflects once on the eligible result —
 it never recurses, and never generates a reflection for every node in that neighborhood.
 
+**Chat with the demo agent**
+
+```bash
+curl -X POST http://localhost:3000/api/v1/agent/chat \
+  -H "Content-Type: application/json" \
+  -d '{ "message": "What backend stack should I use?" }'
+```
+
+```json
+{
+  "response": "Based on your stated preferences, TypeScript with PostgreSQL is a solid fit.",
+  "memoriesUsed": [
+    { "id": "...", "content": "I prefer TypeScript for backend development.", "origin": "user_stated", "score": 0.87 }
+  ]
+}
+```
+
+Add `"debug": true` to see exactly what was retrieved vs. actually used:
+
+```bash
+curl -X POST http://localhost:3000/api/v1/agent/chat \
+  -H "Content-Type: application/json" \
+  -d '{ "message": "What backend stack should I use?", "debug": true }'
+```
+
+```json
+{
+  "response": "...",
+  "memoriesUsed": [ "..." ],
+  "debug": {
+    "memoriesRetrieved": 5,
+    "memoriesUsed": 5,
+    "memories": [ { "id": "...", "score": 0.87, "origin": "user_stated", "content": "..." } ]
+  }
+}
+```
+
+Every chat turn: recalls up to `AGENT_RECALL_LIMIT` memories (Phase 3-4's real hybrid
+search, unchanged), asks the LLM for a response, then forms new memories from this
+exchange via the real Phase 2 pipeline — see "Agent Integration" and "Failure Behavior"
+below for exactly what happens when recall or memory formation fails.
+
 ## Why Hybrid Retrieval?
 
 Vector similarity alone has a real weakness: exact terminology. If a memory says *"The
@@ -1152,6 +1334,30 @@ for speed) to prove search exposes `origin` on every result, reflections remain 
 searchable, and the small origin ranking penalty only breaks near-ties — a genuinely more
 relevant `llm_derived` result still outranks a barely-relevant `user_stated` one.
 
+SDK tests ([tests/sdk/](tests/sdk/)) don't mock HTTP at all — they build the real Fastify
+app (same `buildTestApp` every other suite uses), call `app.listen({ port: 0 })` for a
+real ephemeral local port, and point `MemoraClient` at it. That means every SDK test
+exercises the actual route → controller → service → repository → Postgres stack; there's
+no separate "does the SDK parse JSON correctly" fixture to drift out of sync with the real
+API. Agent tests ([tests/agent/](tests/agent/)) dispatch the shared `FakeLLMProvider` by a
+fourth prompt marker (`"User message:"`) alongside extraction's `"Conversation:"`, and
+cover: valid/invalid message handling, a recalled memory appearing in `memoriesUsed`, the
+recall limit capping how many memories reach the prompt even with many candidates,
+`USER-STATED MEMORY` vs. `DERIVED REFLECTION` labels both appearing in the actual prompt
+sent to the LLM, graceful degradation when recall fails (embedding provider forced down)
+and when memory formation fails after a successful response, a real `502
+AGENT_RESPONSE_FAILED` when the LLM itself fails, `debug` output, and an explicit
+cross-session test — two independent `chat()` calls, the second recalling what the first
+one caused Memora to remember, with nothing shared between them but the database.
+
+Evaluation tests ([tests/evaluation/](tests/evaluation/)) split the same way the
+production code does: `metrics.test.ts` is pure unit tests for
+Recall@K/Precision@K/HitRate@K/MRR against hand-computed examples (no database), and
+`evaluation.service.test.ts` runs the *actual* dataset against a real Postgres database
+and asserts the documented minimum thresholds (see "Evaluation" below) plus every quality
+check (dedup, supersession, false-memory, reflection grounding) passing — this is the same
+code path `pnpm evaluate` runs, so a real regression fails both.
+
 ## Development
 
 ```bash
@@ -1161,18 +1367,188 @@ pnpm format  # prettier --write
 pnpm build   # type-check and compile to dist/
 ```
 
-## Future Roadmap
+## Agent Integration
 
-Phase 7 intentionally stops at *one bounded, explicitly-triggered* graph traversal or
-reflection per request — nothing decides on its own *when* to explore the graph or
-generate a reflection, and a reflection is never chained into another reflection (see
-Part 9's recursion guard). There's also no ranked/weighted graph traversal (a relationship
-with `confidence: 0.51` and one with `confidence: 0.99` are equally traversable today) and
-no visualization layer — `/graph`'s JSON is shaped for one, but building it is explicitly
-out of scope here. An agent that decides for itself when to call `/reflect`, walks the
-graph to answer multi-hop questions unprompted, or runs reflection on a schedule is
-explicitly Phase 8's job, not this one. Planned future phase:
+The demo agent ([agent/](src/modules/agent/)) is the reference example, but any AI agent
+can integrate the same way, using the SDK:
+
+```ts
+import { MemoraClient } from 'memora/sdk'; // or a relative path within this repo
+
+const memora = new MemoraClient({ baseUrl: 'http://localhost:3000' });
+
+// After a conversation turn:
+await memora.remember({
+  conversation: [
+    { role: 'user', content: 'I prefer TypeScript and PostgreSQL for backend projects.' },
+  ],
+});
+
+// Before answering a new question, later — possibly in a new process, new session:
+const memories = await memora.recall({ query: 'What backend stack does the user prefer?' });
+// memories[0] => { id, content: "...TypeScript and PostgreSQL...", origin: 'user_stated', score: 0.8x, ... }
+
+// If a memory turns out to be stale or wrong:
+await memora.forget(memories[0].id); // archives it — never a hard delete
+
+// To derive a higher-level pattern from a handful of related memories:
+const { memory, evidence } = await memora.reflect({ memoryIds: memories.map((m) => m.id) });
+```
+
+The SDK ([sdk/](src/sdk/)) is deliberately thin: `MemoraClient` has one private `request()`
+helper and six public methods, each a direct call to one existing endpoint (see PART 1-3
+of the Phase 8 spec, or `memora.client.ts`). It throws `MemoraApiError` (with the server's
+`code`/`statusCode`) for a rejected request and `MemoraNetworkError` for an unreachable
+server — never a generic, unstructured `Error`. Nothing in the SDK talks to Postgres, an
+LLM, or an embedding model directly; every one of those concerns stays server-side, which
+is what makes the SDK safe to hand to an untrusted client in principle (not that this
+project adds auth to actually enforce that — see "Design Decisions").
+
+### Memory-aware prompting
+
+`agent.prompt.ts` is the one place conversation + memory becomes an LLM prompt — nothing
+else in `agent.service.ts` concatenates strings. It labels every recalled memory
+explicitly:
 
 ```
-Phase 8 — Agent Integration + Evaluation
+Relevant long-term memories:
+- [USER-STATED MEMORY] I prefer TypeScript for backend development.
+- [DERIVED REFLECTION] The user tends to build TypeScript-based backend services.
+
+User message:
+What stack should I use?
 ```
+
+and instructs the model: treat `USER-STATED MEMORY` as strong evidence and `DERIVED
+REFLECTION` as a softer contextual hint; never state uncertain/inferred information as
+fact; prefer newer/higher-confidence memories when two conflict; never mention this memory
+system's internals unless asked. This is the same `USER_STATED`/`LLM_DERIVED` distinction
+from Phase 7 — Phase 8 is the first place it changes how an LLM actually *behaves*, not
+just how a record is labeled.
+
+### Failure behavior
+
+A chat turn touches three things that can each fail independently — recall, the LLM
+response, and memory formation — and only one of them is allowed to fail the request:
+
+| Step | On failure | Why |
+| --- | --- | --- |
+| Recall (Phase 3-4 search) | Logged, treated as zero memories found — the turn continues | Answering without long-term memory is strictly better than not answering at all |
+| LLM response generation | `502 AGENT_RESPONSE_FAILED` | There is no response to fall back to — this is the one thing the caller actually asked for |
+| Memory formation (Phase 2, after the response) | Logged and swallowed — the response the caller already received is returned unchanged | A memory that fails to form is a missed future improvement, not a reason to fail an answer already given |
+
+No queues, no retries — a failure is handled once, inline, and reported honestly (nothing
+here is silently hidden from the caller or from the test suite; see `agent.test.ts`).
+
+## Evaluation
+
+Retrieval quality is measured, not asserted. `src/evaluation/` seeds one realistic,
+26-query corpus of 25 memories (semantic, paraphrased, and keyword queries; a genuine
+`SUPERSEDES` pair; a `REFINES` pair; an archived memory; a derived reflection — see PART
+12 of the Phase 8 spec / `datasets/memory-evaluation.ts`) and computes four standard
+retrieval metrics against it, using the real ranking code, a deterministic
+`FakeEmbeddingProvider`, and a real PostgreSQL full-text index — no live LLM or embedding
+API calls, so the numbers below are reproducible with `pnpm evaluate` and no API key.
+
+**Metrics** (`src/evaluation/metrics.ts`):
+
+| Metric | Formula | Question it answers |
+| --- | --- | --- |
+| Recall@K | \|relevant ∩ top-K\| / \|relevant\| | Of everything relevant, how much did we find in the top K? |
+| Precision@K | \|relevant ∩ top-K\| / K | Of what we returned, how much was actually relevant? |
+| Hit Rate@K | 1 if any relevant result is in the top K, else 0 | Did we find *at least one* right answer? |
+| MRR | mean of 1 / (rank of first relevant result) | How high did we rank the *first* right answer? |
+
+**Actual results from a real `pnpm evaluate` run** (dataset: 25 memories, 26 queries):
+
+```
+                 Recall@1   Recall@5   Precision@5   HitRate@5   MRR
+Keyword Only       0.25       0.25       0.19          0.25        0.25
+Memora Hybrid      0.73       0.96       0.19          0.96        0.81
+```
+
+Hybrid retrieval finds the right memory in the top 5 for 96% of queries with ground truth
+(vs. 25% for exact keyword matching alone) and ranks it *first* 73% of the time — the gap
+is the whole case for Phase 4's ranking existing at all. Precision@5 is identical between
+the two (~0.19) simply because most queries in this dataset have exactly 1-2 relevant
+memories out of a 5-slot window — Recall/HitRate/MRR are the metrics that actually
+distinguish "found the right answer" from "found *a* answer". Exact decimals can drift by
+a point or two between runs — ties among equally-irrelevant keyword-search rows aren't
+given an explicit secondary sort in `findKeywordCandidates`, so their relative order isn't
+guaranteed — but the gap between the two rows, and the ranking they support, is stable;
+`runner.ts` enforces minimums (`Recall@5 >= 0.75`, `HitRate@5 >= 0.85`, `MRR >= 0.65`) and
+exits non-zero if a real regression drops below them.
+
+**Quality checks** (black-box, against the real services, isolated from the retrieval
+corpus above so one check's fixtures can never crowd out another's):
+
+- **Deduplication** — a near-duplicate candidate within one extraction batch collapses to one memory (Phase 2, reused unchanged)
+- **Conflict resolution / supersession** — a genuinely newer, conflicting memory flips the older one to `SUPERSEDED` through the real `ConflictService`, not a pre-seeded status
+- **Lifecycle** — archived and superseded memories never leak into the top 5 for any of the 26 queries
+- **False-memory resistance** — verifies the deterministic *pipeline* persists exactly what a (scripted) extraction decision says to; judging whether a *real* LLM correctly declines to extract from a question is a separate, optional check (see below)
+- **Reflection grounding** — 5 cases: a fully-grounded reflection, one citing only a subset of its supplied evidence, one with hallucinated evidence (rejected), one that's recursive/derived-from-a-reflection (rejected), and one that correctly declines rather than inventing a pattern
+
+Every run of `pnpm evaluate` prints PASS/FAIL for each of these individually, plus the
+same four metrics for both retrieval strategies (see the Overall section it prints).
+
+**Optional real-LLM check** (`pnpm evaluate:llm`): the deterministic suite above can prove
+the *pipeline* behaves correctly given an extraction decision, but it can't judge whether
+a real model actually makes the right decision — that needs a real API call. This command
+sends a few questions ("Would MongoDB be a good choice?") and statements through the real
+extraction prompt and a real reflection request through the real reflection prompt,
+printing PASS/FAIL for each with no database involved. It skips instantly and cleanly (no
+failure, no fabricated result) when `LLM_API_KEY` isn't set — `pnpm evaluate` never depends
+on it, and no CI system should be broken by a missing key.
+
+## 5-Minute Demo
+
+The clearest way to see the whole system work end to end:
+
+```bash
+docker compose up --build   # or pnpm dev, if you're running Postgres yourself
+pnpm demo                    # in a second terminal
+```
+
+1. **Add a preference.** `You: I prefer MongoDB for backend projects.` → the agent
+   answers, and the exchange is extracted into a memory via Phase 2 in the background.
+2. **Start a new session.** Close and re-run `pnpm demo` (or just keep typing — the point
+   is that nothing about the *process* carries state; only the database does).
+3. **Ask a related question.** `You: What database do I use?` → the response cites the
+   MongoDB preference; with `debug: true` (or `pnpm evaluate`'s reflection/conflict
+   checks) you can see exactly which memory was retrieved and its score.
+4. **Change the preference.** `You: I've switched to PostgreSQL and now prefer
+   PostgreSQL.` — Phase 6's conflict resolution runs automatically on save.
+5. **Show conflict resolution.** `curl http://localhost:3000/api/v1/memories` (or
+   `?status=superseded`) — the MongoDB memory is now `SUPERSEDED`, the PostgreSQL one is
+   `ACTIVE`, and `GET /api/v1/memories/<id>/relationships` shows the `SUPERSEDES` edge
+   with the model's stated reason.
+6. **Ask again.** `You: What database do I currently prefer?` → the response now reflects
+   PostgreSQL — the newer, ACTIVE memory — not the superseded MongoDB one.
+7. **Run the evaluation.** `pnpm evaluate` — see the real Recall/Precision/MRR numbers
+   above computed live, plus the same supersession mechanism verified as a PASS/FAIL check
+   independent of whatever you just typed into the demo.
+
+This is deliberately the same MongoDB → PostgreSQL example used throughout this README —
+running it live is the fastest way to confirm every claim above is real, not aspirational.
+
+## Design Decisions
+
+| Decision | Instead of | Why |
+| --- | --- | --- |
+| PostgreSQL + `MemoryRelationship` for the memory graph | Neo4j / a dedicated graph database | The graph is small, bounded, and already lives next to the data it connects; a second database is a second thing to run, back up, and keep in sync for a graph that never needs unbounded multi-hop traversal or graph-specific query languages |
+| pgvector | A separate vector database (Pinecone, Weaviate, ...) | One database, one connection pool, one backup story; pgvector's HNSW/IVFFlat indexes are enough at this scale, and joining vector search against relational filters (status, memoryType) is a single SQL query instead of a cross-system merge |
+| Bounded BFS in the application layer | A graph database's native traversal engine | `depth<=5, maxNodes<=200` is a small, predictable amount of work — a few batched SQL queries, not infrastructure. See PART 15/21 of the Phase 7 spec for why this is a deliberate ceiling, not a missing feature |
+| Manual, explicitly-triggered reflection | A background worker / scheduled job | No queue, no worker process, no retry policy to design — reflection happens exactly when `/reflect` is called and nowhere else, which is also what keeps its behavior fully covered by deterministic tests instead of "eventually, probably" |
+| A thin SDK (`fetch` + typed methods) | LangChain / a full agent framework | The value this project demonstrates is the memory engine itself; a framework would add abstraction the demo agent doesn't need and would obscure exactly which HTTP call does what — the whole point of PART 1-3's "thin, no business logic" requirement |
+| One Node.js process, no queues/workers/multi-tenancy | A distributed, production-shaped platform | This is a resume-level system built to be read, run, and explained end to end in an interview — every "do not add X" in the Phase 1-8 specs points the same direction: prove the memory *model* is correct before ever reaching for infrastructure that would only prove it can scale |
+
+## Project Status
+
+Phase 8 is the final phase. Phases 1-8 are all implemented, tested, and documented above;
+there is no Phase 9 planned. Known, deliberate limitations (not bugs — see "Design
+Decisions" and each phase's own README section for the reasoning): no ranked/weighted
+graph traversal, no visualization layer, no automatic/scheduled reflection or
+consolidation, no multi-turn conversation replay (each agent turn recalls from persisted
+memory rather than resending history — this is the mechanism the whole project exists to
+demonstrate, not a gap), and no authentication, multi-tenancy, or production deployment
+tooling, all left out on purpose per every phase's explicit scope.

@@ -30,6 +30,10 @@ const envSchema = z
     MEMORY_LIFECYCLE_BATCH_SIZE: z.coerce.number().int().positive().default(100),
     MEMORY_CONFLICT_CANDIDATE_LIMIT: z.coerce.number().int().min(1).max(50).default(5),
     MEMORY_CONFLICT_CONFIDENCE_THRESHOLD: z.coerce.number().min(0).max(1).default(0.75),
+    // How many memories the demo agent (Phase 8) recalls per chat turn — kept
+    // small and separate from MEMORY_CANDIDATE_LIMIT (the internal ranking
+    // candidate pool), since this is what actually gets sent to the LLM.
+    AGENT_RECALL_LIMIT: z.coerce.number().int().min(1).max(20).default(5),
   })
   .superRefine((data, ctx) => {
     const sum =

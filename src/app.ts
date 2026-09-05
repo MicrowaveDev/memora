@@ -16,6 +16,7 @@ import memoryRoutes from './modules/memories/memory.routes.js';
 import memoryFormationRoutes from './modules/memory-formation/memory-formation.routes.js';
 import graphRoutes from './modules/graph/graph.routes.js';
 import reflectionRoutes from './modules/reflection/reflection.routes.js';
+import agentRoutes from './modules/agent/agent.routes.js';
 import { OpenAIProvider } from './modules/memory-formation/openai-provider.js';
 import type { LLMProvider } from './modules/memory-formation/llm-provider.js';
 import { OpenAIEmbeddingProvider } from './modules/embeddings/openai-embedding.provider.js';
@@ -118,6 +119,19 @@ export async function buildApp(env: Env, deps: BuildAppDeps = {}) {
     llmProvider,
     embeddingProvider,
     embeddingDimensions,
+  });
+  await app.register(agentRoutes, {
+    prefix: '/api/v1',
+    llmProvider,
+    embeddingProvider,
+    embeddingDimensions,
+    rankingWeights,
+    candidateLimit: env.MEMORY_CANDIDATE_LIMIT,
+    recencyDecayDays: env.MEMORY_RECENCY_DECAY_DAYS,
+    lifecycleConfig,
+    conflictCandidateLimit: env.MEMORY_CONFLICT_CANDIDATE_LIMIT,
+    conflictConfidenceThreshold: env.MEMORY_CONFLICT_CONFIDENCE_THRESHOLD,
+    recallLimit: env.AGENT_RECALL_LIMIT,
   });
 
   return app;

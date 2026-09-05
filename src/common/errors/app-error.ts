@@ -90,3 +90,9 @@ export class ReflectionEmbeddingFailedError extends AppError {
     super(502, 'REFLECTION_EMBEDDING_FAILED', 'Unable to generate an embedding for this reflection.');
   }
 }
+
+export class AgentResponseFailedError extends AppError {
+  constructor() {
+    super(502, 'AGENT_RESPONSE_FAILED', 'Unable to generate a response right now.');
+  }
+}

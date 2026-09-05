@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { buildTestApp, prisma, resetDb } from '../setup.js';
-import { FakeLLMProvider } from '../memory-formation/fake-llm-provider.js';
+import { FakeLLMProvider } from '../../src/modules/memory-formation/fake-llm-provider.js';
 import { FakeEmbeddingProvider } from '../../src/modules/embeddings/fake-embedding.provider.js';
 import { MemoryRepository } from '../../src/modules/memories/memory.repository.js';
 import { ConflictRepository } from '../../src/modules/conflicts/conflict.repository.js';
