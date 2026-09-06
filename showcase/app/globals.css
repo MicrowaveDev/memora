@@ -1,0 +1,79 @@
+@import 'tailwindcss';
+
+@theme {
+  --color-brand-50: #f2faf4;
+  --color-brand-100: #dff3e4;
+  --color-brand-200: #bce4c8;
+  --color-brand-600: #1f7a3d;
+  --color-brand-700: #186231;
+
+  --font-display: var(--font-newsreader), Georgia, serif;
+  --font-sans: var(--font-plex-sans), -apple-system, 'Segoe UI', sans-serif;
+  --font-mono: var(--font-plex-mono), 'SF Mono', Consolas, monospace;
+}
+
+/* Design rule: no rounded-* utility is used anywhere on this page (sharp
+   corners throughout, by request) — enforced by omission, not a token
+   override, so this is just a note for whoever edits this next. */
+
+body {
+  background: #ffffff;
+}
+
+h1,
+h2,
+h3,
+h4 {
+  text-wrap: balance;
+}
+
+/* Evaluation chart (SVG) — text/line styling Tailwind classes can't reach
+   inside dynamically-created SVG text/line elements. */
+.bar-value {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  fill: #525252;
+}
+.axis-tick {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  fill: #737373;
+}
+.axis-label {
+  font-family: var(--font-sans);
+  font-size: 12.5px;
+  fill: #171717;
+  font-weight: 500;
+}
+.gridline {
+  stroke: #e5e5e5;
+  stroke-width: 1;
+}
+.bar:hover {
+  filter: brightness(1.08);
+}
+
+.video-stripes {
+  background: repeating-linear-gradient(135deg, #f2faf4 0 2px, transparent 2px 14px);
+}
+
+a:focus-visible,
+button:focus-visible,
+summary:focus-visible {
+  outline: 2px solid #1f7a3d;
+  outline-offset: 2px;
+}
+
+details.data-table summary {
+  list-style: none;
+  cursor: pointer;
+}
+details.data-table summary::-webkit-details-marker {
+  display: none;
+}
+details.data-table summary::before {
+  content: '▸ ';
+}
+details.data-table[open] summary::before {
+  content: '▾ ';
+}

@@ -1,4 +1,4 @@
-<img src="memora.png" alt="Memora logo" width="72">
+<img src="showcase/memora.png" alt="Memora logo" width="72">
 
 # Memora
 
