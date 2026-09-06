@@ -39,7 +39,7 @@ export async function buildApp(env: Env, deps: BuildAppDeps = {}) {
 
   await app.register(swagger, {
     openapi: {
-      info: { title: 'Memora API', version: '0.1.0', description: 'Phase 1 persistent memory store' },
+      info: { title: 'Memora API', version: '0.1.0', description: 'Long-term memory engine for AI agents' },
     },
     transform: jsonSchemaTransform,
   });

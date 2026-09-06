@@ -1,7 +1,7 @@
 {
   "name": "memora",
   "version": "0.1.0",
-  "description": "Memora Phase 1 - persistent memory storage API for AI agents",
+  "description": "A long-term memory engine for AI agents, with an SDK, a demo agent, and a retrieval evaluation suite",
   "type": "module",
   "engines": {
     "node": ">=20"
