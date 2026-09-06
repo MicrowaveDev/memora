@@ -1,3 +1,5 @@
+<img src="memora.png" alt="Memora logo" width="72">
+
 # Memora
 
 Memora is a long-term memory engine for AI agents. It turns raw conversation into
