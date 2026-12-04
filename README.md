@@ -416,3 +416,8 @@ against a real PostgreSQL database with deterministic fake LLM/embedding provide
 Deliberately out of scope, not missing by accident: authentication, multi-tenancy, rate
 limiting, a management UI, non-OpenAI-shaped upstreams, and automatic (non-cron)
 maintenance. Memora is the memory layer and the proxy around it — nothing more.
+
+## License
+
+Released under the [MIT License](LICENSE) — free to use, modify, and distribute, with
+attribution. © 2026 Nikesh Chaudhary.
