@@ -21,11 +21,11 @@ export interface MetricRow {
 }
 
 export const METRICS: MetricRow[] = [
-  { label: 'Recall@1', keyword: 0.25, hybrid: 0.73 },
+  { label: 'Recall@1', keyword: 0.21, hybrid: 0.67 },
   { label: 'Recall@5', keyword: 0.25, hybrid: 0.96 },
   { label: 'Precision@5', keyword: 0.19, hybrid: 0.19 },
   { label: 'HitRate@5', keyword: 0.25, hybrid: 0.96 },
-  { label: 'MRR', keyword: 0.25, hybrid: 0.81 },
+  { label: 'MRR', keyword: 0.23, hybrid: 0.78 },
 ];
 
 const COLOR_KEYWORD = '#a3a3a3';

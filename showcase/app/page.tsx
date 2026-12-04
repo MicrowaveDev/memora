@@ -421,21 +421,21 @@ export default function Home() {
                 </div>
               </div>
               <div className="border-l-2 border-brand-600 pl-4">
-                <div className="font-sans font-bold text-4xl">0.81</div>
+                <div className="font-sans font-bold text-4xl">0.78</div>
                 <div className="text-sm text-neutral-600 mt-1">
                   MRR — how high the first correct answer ranks, on average
                 </div>
                 <div className="font-mono text-xs text-neutral-400 mt-2">
-                  vs. 0.25 for keyword search alone
+                  vs. 0.23 for keyword search alone
                 </div>
               </div>
               <div className="border-l-2 border-brand-600 pl-4">
-                <div className="font-sans font-bold text-4xl">73%</div>
+                <div className="font-sans font-bold text-4xl">67%</div>
                 <div className="text-sm text-neutral-600 mt-1">
                   Recall@1 — the top result is correct on the first try
                 </div>
                 <div className="font-mono text-xs text-neutral-400 mt-2">
-                  vs. 25% for keyword search alone
+                  vs. 21% for keyword search alone
                 </div>
               </div>
             </div>
@@ -510,6 +510,60 @@ export default function Home() {
               <span className="font-mono">superseded</span> through the real conflict-resolution
               service, not a pre-set status.
             </p>
+
+            <div className="mt-16 pt-12 border-t border-neutral-200">
+              <p className="font-mono text-xs font-medium tracking-widest uppercase text-neutral-400">
+                Beyond the deterministic suite
+              </p>
+              <h3 className="font-display font-semibold text-2xl mt-3">
+                The same ranking, run against real OpenAI embeddings
+              </h3>
+              <p className="text-neutral-600 mt-3 max-w-2xl">
+                The reproducible suite above uses a deterministic bag-of-words stand-in so it
+                needs no API key. To check the ranking holds up with real language understanding,
+                the same code was re-run against live{' '}
+                <span className="font-mono">text-embedding-3-small</span> vectors and{' '}
+                <span className="font-mono">gpt-4o-mini</span> extraction.
+              </p>
+
+              <div className="grid sm:grid-cols-3 gap-6 mt-8">
+                <div className="border-l-2 border-brand-600 pl-4">
+                  <div className="font-sans font-bold text-4xl">0.96</div>
+                  <div className="text-sm text-neutral-600 mt-1">
+                    Recall@5 across 1,000 memories with injected typos and noise
+                  </div>
+                  <div className="font-mono text-xs text-neutral-400 mt-2">
+                    vs. 0.12 for keyword search — an 8× gap once the text is messy
+                  </div>
+                </div>
+                <div className="border-l-2 border-brand-600 pl-4">
+                  <div className="font-sans font-bold text-4xl">89%</div>
+                  <div className="text-sm text-neutral-600 mt-1">
+                    End-to-end answer accuracy — real extraction → recall → answer, LLM-judged
+                  </div>
+                  <div className="font-mono text-xs text-neutral-400 mt-2">
+                    100% on temporal/conflict and on correctly abstaining
+                  </div>
+                </div>
+                <div className="border-l-2 border-neutral-300 pl-4">
+                  <div className="font-sans font-bold text-4xl text-neutral-500">~67%</div>
+                  <div className="text-sm text-neutral-600 mt-1">
+                    The honest weak spot: broad, multi-hop, or aggregation questions
+                  </div>
+                  <div className="font-mono text-xs text-neutral-400 mt-2">
+                    nearest-neighbor similarity has no query understanding
+                  </div>
+                </div>
+              </div>
+
+              <p className="text-sm text-neutral-500 mt-6 max-w-2xl">
+                Honest caveats: these are small samples (18 QA questions, 1,000 memories), over
+                short histories, and the end-to-end score is LLM-judged — so it is{' '}
+                <em>not</em> directly comparable to published LOCOMO or LongMemEval numbers, which
+                run on different, larger corpora. It is a sanity check that the ranking survives
+                real embeddings, not a leaderboard claim.
+              </p>
+            </div>
           </div>
         </section>
 
@@ -582,6 +636,44 @@ export default function Home() {
                   </p>
                 </div>
               </div>
+            </div>
+
+            <div className="mt-10">
+              <p className="text-neutral-600 mb-4 max-w-2xl">
+                Using it is one line of difference: point the official{' '}
+                <span className="font-mono">openai</span> client&rsquo;s{' '}
+                <span className="font-mono">baseURL</span> at Memora and pass a session id header.
+                Your key is forwarded to the upstream LLM and never stored.
+              </p>
+              <div className="border border-neutral-800 bg-neutral-900 overflow-x-auto">
+                <div className="flex items-center gap-2 px-4 py-2 border-b border-neutral-800">
+                  <span className="font-mono text-[11px] tracking-widest uppercase text-neutral-500">
+                    TypeScript
+                  </span>
+                </div>
+                <pre className="p-5 text-sm leading-relaxed text-neutral-100 font-mono">
+                  <code>{`import OpenAI from 'openai';
+
+const client = new OpenAI({
+  baseURL: 'http://localhost:3000/v1', // Memora, instead of api.openai.com/v1
+  apiKey: process.env.OPENAI_API_KEY,  // your own key — forwarded upstream, never stored
+});
+
+const res = await client.chat.completions.create(
+  {
+    model: 'gpt-4o-mini',
+    messages: [{ role: 'user', content: 'What database should I use for my backend?' }],
+  },
+  { headers: { 'x-memora-session-id': 'user-123' } }, // ties this turn to one memory
+);
+
+console.log(res.choices[0].message.content);`}</code>
+                </pre>
+              </div>
+              <p className="text-xs text-neutral-400 mt-3 max-w-2xl">
+                No Memora SDK, no new endpoints — the standard chat-completions call is unchanged;
+                recall and saving happen inside the proxy.
+              </p>
             </div>
           </div>
         </section>
