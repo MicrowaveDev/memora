@@ -44,11 +44,6 @@ const CAPABILITIES = [
     body: 'Merges several related memories into one clearer memory, with full provenance recorded back to the originals.',
   },
   {
-    path: 'src/modules/reflection',
-    name: 'Reflect',
-    body: 'Derives a higher-level pattern from a bounded set of evidence, walked through a relationship graph — labeled as inferred, never disguised as something you said.',
-  },
-  {
     path: 'src/modules/memories',
     name: 'Forget',
     body: "Archives what's no longer useful. Reversible and inspectable — never a silent, permanent delete.",
@@ -64,7 +59,7 @@ const DEMO_STEPS = [
   {
     n: '02',
     title: 'Ask about it later.',
-    body: '"What database do I use?" — the answer cites the MongoDB memory, with its retrieval score visible in debug mode.',
+    body: '"What database do I use?" — in a new request, with only a session id, the answer reflects the MongoDB memory Memora recalled.',
   },
   {
     n: '03',
@@ -80,9 +75,19 @@ const DEMO_STEPS = [
 
 const DECISIONS = [
   {
-    decision: 'PostgreSQL + a relationship table for the memory graph',
+    decision: 'An OpenAI-compatible proxy',
+    instead: 'A custom memory API + client SDK',
+    why: 'Point your existing OpenAI client at Memora and pass a session id — nothing new to install or learn. The provider response is relayed byte-for-byte, so streaming and tool calling stay exactly as they were.',
+  },
+  {
+    decision: 'Recall blocks; everything else is fire-and-forget',
+    instead: 'Extracting and saving on the request path',
+    why: 'Only the recall + injection is synchronous. Extraction, embedding, and conflict resolution run after the response streams back, so the memory layer adds latency in one place, not four.',
+  },
+  {
+    decision: 'PostgreSQL + a relationship table',
     instead: 'Neo4j / a graph database',
-    why: 'The graph is small and bounded, and already lives next to the data it connects — a second database is a second thing to run and keep in sync for traversal that never needs to be unbounded.',
+    why: 'The relationships are small and bounded, and already live next to the data they connect — a second database is a second thing to run and keep in sync for links that never need unbounded traversal.',
   },
   {
     decision: 'pgvector',
@@ -90,19 +95,9 @@ const DECISIONS = [
     why: 'One connection pool, one backup story. Joining vector search against relational filters is a single SQL query instead of a cross-system merge.',
   },
   {
-    decision: 'Bounded BFS in the app layer',
-    instead: "A graph database's traversal engine",
-    why: 'A hard-capped depth and node count is a few batched SQL queries — not infrastructure.',
-  },
-  {
-    decision: 'Manual, explicitly-triggered reflection',
-    instead: 'A background worker',
-    why: 'No queue, no retry policy to design — reflection happens exactly when asked, which keeps it fully covered by deterministic tests.',
-  },
-  {
-    decision: 'A thin SDK, typed fetch wrapper',
-    instead: 'LangChain / an agent framework',
-    why: 'The value here is the memory engine itself — a framework would obscure exactly which HTTP call does what.',
+    decision: 'Conflict resolution runs inline on save',
+    instead: 'A background reconciliation worker',
+    why: 'No queue, no retry policy to design — a new memory is classified against what it contradicts as it is formed, which keeps the behavior fully covered by deterministic tests.',
   },
 ];
 
@@ -214,17 +209,17 @@ export default function Home() {
           <div className="max-w-6xl mx-auto px-6 py-20 grid md:grid-cols-2 gap-14 items-center">
             <div>
               <p className="font-mono text-xs font-medium tracking-widest uppercase text-brand-700">
-                A long-term memory engine for AI agents
+                An OpenAI-compatible long-term memory proxy
               </p>
               <h1 className="font-display font-semibold text-4xl sm:text-5xl leading-tight mt-4 mb-5">
                 Most agents forget the moment they answer.{' '}
-                <span className="italic text-brand-700">This one remembers</span> — and knows what
-                it inferred from what you actually said.
+                <span className="italic text-brand-700">This one remembers</span> — behind an
+                endpoint your OpenAI client already speaks.
               </h1>
               <p className="text-neutral-600 text-lg max-w-md">
-                Memora decides what&rsquo;s worth keeping, retrieves only what&rsquo;s relevant
-                right now, resolves it when your answer changes, and never dresses up an inference
-                as a fact.
+                Point your OpenAI client at Memora and pass a session id. It recalls what&rsquo;s
+                relevant into each request, resolves memories when your answer changes, and saves
+                new ones in the background — the model&rsquo;s response comes back untouched.
               </p>
               <div className="flex flex-wrap gap-3 mt-8">
                 <a
@@ -254,7 +249,7 @@ export default function Home() {
                   <p className="mb-3">&ldquo;I prefer MongoDB for backend projects.&rdquo;</p>
                   <div className="flex flex-wrap gap-4 font-mono text-xs text-neutral-500">
                     <span>
-                      origin: <b className="text-neutral-700 font-semibold">user_stated</b>
+                      type: <b className="text-neutral-700 font-semibold">semantic</b>
                     </span>
                     <span>
                       importance: <b className="text-neutral-700 font-semibold">0.80</b>
@@ -282,7 +277,7 @@ export default function Home() {
                   </p>
                   <div className="flex flex-wrap gap-4 font-mono text-xs text-neutral-500">
                     <span>
-                      origin: <b className="text-neutral-700 font-semibold">user_stated</b>
+                      type: <b className="text-neutral-700 font-semibold">semantic</b>
                     </span>
                     <span>
                       importance: <b className="text-neutral-700 font-semibold">0.85</b>
@@ -326,8 +321,8 @@ export default function Home() {
               </h3>
               <p className="text-neutral-600">
                 Something that decides what&rsquo;s worth keeping, retrieves only what&rsquo;s
-                relevant right now, evolves as new information arrives, and stays honest about the
-                difference between what you said and what it inferred. That&rsquo;s what the seven
+                relevant right now, and evolves as new information arrives — sitting behind an
+                endpoint your existing OpenAI client already speaks. That&rsquo;s what the six
                 capabilities below add up to.
               </p>
             </div>
@@ -342,7 +337,7 @@ export default function Home() {
                 What it does
               </p>
               <h2 className="font-display font-semibold text-3xl mt-3">
-                Seven capabilities, one memory store
+                Six capabilities, one memory store
               </h2>
               <p className="text-neutral-600 mt-3">
                 Every module owns exactly one of these — none of them re-implement another&rsquo;s
@@ -351,11 +346,8 @@ export default function Home() {
             </div>
 
             <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-px bg-neutral-200 border border-neutral-200">
-              {CAPABILITIES.map((c, i) => (
-                <div
-                  key={c.name}
-                  className={`bg-white p-6 flex flex-col gap-2.5 ${i === CAPABILITIES.length - 1 ? 'sm:col-span-2 lg:col-span-1' : ''}`}
-                >
+              {CAPABILITIES.map((c) => (
+                <div key={c.name} className="bg-white p-6 flex flex-col gap-2.5">
                   <span className="font-mono text-xs text-neutral-400">{c.path}</span>
                   <h4 className="font-semibold text-lg">{c.name}</h4>
                   <p className="text-sm text-neutral-600">{c.body}</p>
@@ -412,7 +404,7 @@ export default function Home() {
               </h2>
               <p className="text-neutral-600 mt-3">
                 25 memories, 26 queries — semantic, paraphrased, keyword, a genuine supersession
-                pair, an archived memory, a derived reflection. Scored with standard IR metrics
+                pair, and an archived memory. Scored with standard IR metrics
                 against the real ranking code. No live LLM calls; reproducible with{' '}
                 <span className="font-mono">pnpm evaluate</span> and no API key.
               </p>
@@ -508,7 +500,7 @@ export default function Home() {
                 ✓ Archived/superseded exclusion
               </span>
               <span className="font-mono text-xs text-brand-700 border border-brand-600 bg-brand-50 px-2.5 py-1">
-                ✓ Reflection grounding (5/5 cases)
+                ✓ False-memory rejection
               </span>
             </div>
             <p className="text-sm text-neutral-500 mt-4 max-w-2xl">
@@ -529,36 +521,40 @@ export default function Home() {
                 How it&rsquo;s built
               </p>
               <h2 className="font-display font-semibold text-3xl mt-3">
-                One Node.js process, five concerns, two tables
+                One Node.js process, one endpoint, three tables
               </h2>
               <p className="text-neutral-600 mt-3">
-                The agent is just another caller of the same API — no message queue, no worker, no
-                second database anywhere in this diagram.
+                Your app points its OpenAI client at a single endpoint — no SDK to install, no
+                message queue, no worker, no second database anywhere in this diagram.
               </p>
             </div>
 
             <div className="border border-neutral-200 p-8 overflow-x-auto">
               <div className="flex flex-col items-center gap-1.5 min-w-[640px]">
                 <div className="font-mono text-sm border border-neutral-300 px-5 py-2.5">
-                  AI Agent
+                  Your app — OpenAI client
                 </div>
-                <div className="text-neutral-400" aria-hidden="true">
-                  ↓
+                <div className="text-neutral-400 text-xs font-mono" aria-hidden="true">
+                  ↓ base_url + x-memora-session-id
                 </div>
-                <div className="font-mono text-sm border border-neutral-300 px-5 py-2.5">
-                  Memora SDK
+
+                <div className="flex flex-col items-center">
+                  <div className="font-mono text-sm border border-brand-600 text-brand-700 bg-brand-50 px-5 py-2.5">
+                    Memora — POST /v1/chat/completions — Fastify
+                  </div>
+                  <div className="text-neutral-400 text-xs font-mono mt-1.5" aria-hidden="true">
+                    ↕ forwards to your upstream LLM with your key, relays the response verbatim
+                  </div>
+                  <div className="font-mono text-xs border border-neutral-300 px-4 py-2 mt-1.5">
+                    Upstream LLM — OpenAI, Anthropic, …
+                  </div>
                 </div>
-                <div className="text-neutral-400" aria-hidden="true">
-                  ↓
-                </div>
-                <div className="font-mono text-sm border border-brand-600 text-brand-700 bg-brand-50 px-5 py-2.5">
-                  Memora API — Fastify + Zod
-                </div>
-                <div className="text-neutral-400" aria-hidden="true">
+
+                <div className="text-neutral-400 my-1" aria-hidden="true">
                   ↓
                 </div>
 
-                <div className="flex justify-center gap-3.5 flex-wrap my-4">
+                <div className="flex justify-center gap-3.5 flex-wrap mb-4">
                   <div className="font-mono text-xs border border-neutral-300 px-4 py-2">
                     Formation
                   </div>
@@ -571,24 +567,18 @@ export default function Home() {
                   <div className="font-mono text-xs border border-neutral-300 px-4 py-2">
                     Conflicts &amp; Consolidation
                   </div>
-                  <div className="font-mono text-xs border border-neutral-300 px-4 py-2">Graph</div>
                 </div>
 
                 <div className="h-px bg-neutral-300 w-[88%] mb-4" />
 
                 <div className="flex flex-col items-center">
                   <div className="font-mono text-sm text-center border border-brand-600 bg-brand-50 text-brand-700 px-6 py-3">
-                    PostgreSQL + pgvector + MemoryRelationship
+                    PostgreSQL + pgvector
                   </div>
-                  <div className="text-neutral-400" aria-hidden="true">
-                    ↕
-                  </div>
-                  <div className="font-mono text-sm border border-neutral-300 px-5 py-2.5">
-                    Reflection
-                  </div>
-                  <p className="text-xs text-neutral-400 text-center mt-2 max-w-xs">
-                    reads &amp; writes the same two tables, through the same LLM and embedding
-                    providers
+                  <p className="text-xs text-neutral-400 text-center mt-2 max-w-sm">
+                    three tables — <span className="font-mono">Memory</span>,{' '}
+                    <span className="font-mono">MemoryRelationship</span>, and the proxy&rsquo;s
+                    per-session <span className="font-mono">ChatSession</span> summary
                   </p>
                 </div>
               </div>
@@ -657,8 +647,8 @@ export default function Home() {
       <footer className="max-w-6xl mx-auto px-6 py-12 flex flex-wrap justify-between items-end gap-6">
         <p className="text-sm text-neutral-600 max-w-2xl">
           Built by <b className="text-neutral-900">Nikesh Chaudhary</b> — a long-term memory engine
-          for AI agents, with a typed SDK, a working demo agent, and an evaluation suite measuring
-          retrieval quality against a real dataset.
+          that drops in as an OpenAI-compatible proxy, with an evaluation suite measuring retrieval
+          quality against a real dataset.
         </p>
         <p className="text-xs text-neutral-400 max-w-sm">
           Source, full technical documentation, and setup instructions:{' '}

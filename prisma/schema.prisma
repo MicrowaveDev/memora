@@ -19,21 +19,11 @@ enum MemoryStatus {
   SUPERSEDED
 }
 
-/// Distinguishes a fact the user actually stated (USER_STATED, the default —
-/// every Phase 1-6 memory is this) from a pattern the LLM derived from a group
-/// of USER_STATED memories (LLM_DERIVED, Phase 7 reflections). Never converted
-/// silently from one to the other; see README "Memory Origin".
-enum MemoryOrigin {
-  USER_STATED
-  LLM_DERIVED
-}
-
 enum MemoryRelationshipType {
   SUPERSEDES
   REFINES
   COEXISTS
   CONSOLIDATES
-  DERIVED_FROM
 }
 
 model Memory {
@@ -48,7 +38,6 @@ model Memory {
   lastAccessedAt DateTime?    @map("last_accessed_at") @db.Timestamptz(6)
   strength       Float        @default(1.0)
   status         MemoryStatus @default(ACTIVE)
-  origin         MemoryOrigin @default(USER_STATED)
   createdAt      DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt      DateTime     @updatedAt @map("updated_at") @db.Timestamptz(6)
 
@@ -62,12 +51,10 @@ model Memory {
 }
 
 /// sourceMemoryId is always the newer/current memory; targetMemoryId is the
-/// related older memory (e.g. source SUPERSEDES target). For DERIVED_FROM
-/// (Phase 7), source is the reflection and target is one USER_STATED memory
-/// it was derived from — the same "newer points at older" convention. See
-/// README for why this is a first-class relationship instead of implicit
-/// vector similarity, and for why the graph is traversed bidirectionally
-/// despite this fixed storage direction.
+/// related older memory (e.g. source SUPERSEDES target; a CONSOLIDATES source is
+/// the merged memory, its targets the ones it replaced). See the data-model doc
+/// for why this is a first-class relationship instead of implicit vector
+/// similarity.
 model MemoryRelationship {
   id               String                 @id @default(uuid()) @db.Uuid
   sourceMemoryId   String                 @map("source_memory_id") @db.Uuid
@@ -84,4 +71,20 @@ model MemoryRelationship {
   @@index([sourceMemoryId])
   @@index([targetMemoryId])
   @@map("memory_relationships")
+}
+
+/// The OpenAI-compatible proxy's per-session working memory (distinct from the
+/// long-term, extracted Memory above): a rolling summary of a conversation's
+/// older turns. `id` is the caller-supplied `x-memora-session-id`, not a server
+/// UUID, so a developer can address a session by an id they already own.
+model ChatSession {
+  id        String   @id
+  summary   String   @default("") @db.Text
+  /// How many leading conversation turns the OpenAI-compatible proxy has folded
+  /// into `summary`, so it only re-summarizes newly-overflowed turns.
+  summarizedCount Int @default(0) @map("summarized_count")
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@map("chat_sessions")
 }

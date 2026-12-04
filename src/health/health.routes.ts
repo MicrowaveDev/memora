@@ -7,8 +7,6 @@ export default async function healthRoutes(app: FastifyInstance) {
 
   server.get('/health', {
     schema: {
-      tags: ['health'],
-      summary: 'Liveness check',
       response: { 200: z.object({ status: z.literal('ok') }) },
     },
     handler: async () => ({ status: 'ok' as const }),
@@ -16,8 +14,6 @@ export default async function healthRoutes(app: FastifyInstance) {
 
   server.get('/health/db', {
     schema: {
-      tags: ['health'],
-      summary: 'Database connectivity check',
       response: {
         200: z.object({ status: z.literal('ok'), database: z.literal('connected') }),
         503: z.object({ status: z.literal('error'), database: z.literal('disconnected') }),

@@ -60,39 +60,3 @@ export class ConsolidationFailedError extends AppError {
     super(502, 'CONSOLIDATION_FAILED', message);
   }
 }
-
-export class MemoryNotActiveError extends AppError {
-  constructor(message = 'Only active memories can be used here.') {
-    super(400, 'MEMORY_NOT_ACTIVE', message);
-  }
-}
-
-export class ReflectionSourceInvalidError extends AppError {
-  constructor(message: string) {
-    super(400, 'REFLECTION_SOURCE_INVALID', message);
-  }
-}
-
-export class ReflectionEvidenceInvalidError extends AppError {
-  constructor(message = 'The model referenced evidence outside the supplied memories.') {
-    super(502, 'REFLECTION_EVIDENCE_INVALID', message);
-  }
-}
-
-export class ReflectionGenerationFailedError extends AppError {
-  constructor() {
-    super(502, 'REFLECTION_GENERATION_FAILED', 'Unable to generate a reflection from these memories.');
-  }
-}
-
-export class ReflectionEmbeddingFailedError extends AppError {
-  constructor() {
-    super(502, 'REFLECTION_EMBEDDING_FAILED', 'Unable to generate an embedding for this reflection.');
-  }
-}
-
-export class AgentResponseFailedError extends AppError {
-  constructor() {
-    super(502, 'AGENT_RESPONSE_FAILED', 'Unable to generate a response right now.');
-  }
-}

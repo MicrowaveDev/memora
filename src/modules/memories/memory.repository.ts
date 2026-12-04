@@ -1,9 +1,8 @@
 import { Prisma } from '../../prisma-client.js';
 import type { PrismaClient } from '../../prisma-client.js';
-import { toDbMemoryOrigin, toDbMemoryStatus, toDbMemoryType } from './memory.types.js';
+import { toDbMemoryStatus, toDbMemoryType } from './memory.types.js';
 import type {
   KeywordCandidateRow,
-  MemoryOrigin,
   MemoryRow,
   MemorySearchRow,
   MemoryStatus,
@@ -17,9 +16,6 @@ export interface CreateMemoryData {
   importance: number;
   confidence: number;
   metadata?: Record<string, unknown> | null;
-  /** Defaults to 'user_stated' — only the reflection flow passes 'llm_derived'
-   * explicitly. Every Phase 1-6 caller is unaffected by this field existing. */
-  origin?: MemoryOrigin;
 }
 
 export interface UpdateMemoryData {
@@ -55,7 +51,7 @@ function toVectorLiteral(embedding: number[]): string {
 
 const MEMORY_ROW_COLUMNS = Prisma.sql`id, memory_type AS "memoryType", content, importance,
   confidence, metadata, access_count AS "accessCount", last_accessed_at AS "lastAccessedAt",
-  strength, status, origin, created_at AS "createdAt", updated_at AS "updatedAt"`;
+  strength, status, created_at AS "createdAt", updated_at AS "updatedAt"`;
 
 /** Also accepts a Prisma transaction client, so other modules (e.g.
  * consolidation) can do `new MemoryRepository(tx)` inside their own
@@ -141,7 +137,7 @@ export class MemoryRepository {
    * defaults — every new memory starts identically regardless of creation path. */
   async createWithEmbedding(data: CreateMemoryData, embedding: number[]): Promise<MemoryRow> {
     const rows = await this.prisma.$queryRaw<MemoryRow[]>`
-      INSERT INTO "memories" (id, memory_type, content, importance, confidence, metadata, embedding, origin, created_at, updated_at)
+      INSERT INTO "memories" (id, memory_type, content, importance, confidence, metadata, embedding, created_at, updated_at)
       VALUES (
         gen_random_uuid(),
         ${toDbMemoryType(data.memoryType)}::"MemoryType",
@@ -150,7 +146,6 @@ export class MemoryRepository {
         ${data.confidence},
         ${JSON.stringify(data.metadata ?? null)}::jsonb,
         ${toVectorLiteral(embedding)}::vector,
-        ${toDbMemoryOrigin(data.origin ?? 'user_stated')}::"MemoryOrigin",
         NOW(),
         NOW()
       )
@@ -197,6 +192,36 @@ export class MemoryRepository {
       ${memoryTypeFilter}
       ${similarityFilter}
       ORDER BY embedding <=> ${vectorLiteral}::vector
+      LIMIT ${options.limit}
+    `;
+  }
+
+  /** Near-duplicates of an existing ACTIVE memory, by embedding similarity.
+   * Used by the consolidation cron, which has no embedding in hand — the seed's
+   * vector is read via a subquery so it never leaves Postgres. Excludes the seed
+   * itself and archived memories. Returns [] if the seed has no embedding. */
+  async findSimilarToMemory(
+    memoryId: string,
+    options: SimilarMemoriesOptions,
+  ): Promise<MemorySearchRow[]> {
+    const seedEmbedding = Prisma.sql`(SELECT embedding FROM "memories" WHERE id = ${memoryId}::uuid)`;
+    const memoryTypeFilter = options.memoryType
+      ? Prisma.sql`AND memory_type = ${toDbMemoryType(options.memoryType)}::"MemoryType"`
+      : Prisma.empty;
+    const similarityFilter =
+      options.minSimilarity !== undefined
+        ? Prisma.sql`AND 1 - (embedding <=> ${seedEmbedding}) >= ${options.minSimilarity}`
+        : Prisma.empty;
+
+    return this.prisma.$queryRaw<MemorySearchRow[]>`
+      SELECT ${MEMORY_ROW_COLUMNS}, 1 - (embedding <=> ${seedEmbedding}) AS similarity
+      FROM "memories"
+      WHERE embedding IS NOT NULL
+      AND status = 'ACTIVE'
+      AND id != ${memoryId}::uuid
+      ${memoryTypeFilter}
+      ${similarityFilter}
+      ORDER BY embedding <=> ${seedEmbedding}
       LIMIT ${options.limit}
     `;
   }

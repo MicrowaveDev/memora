@@ -20,16 +20,14 @@
     "prisma:generate": "prisma generate",
     "memory:backfill": "tsx scripts/backfill-embeddings.ts",
     "memory:lifecycle": "tsx scripts/lifecycle-maintenance.ts",
+    "memory:consolidate": "tsx scripts/consolidation-maintenance.ts",
     "evaluate": "tsx src/evaluation/runner.ts",
-    "evaluate:llm": "tsx scripts/evaluate-llm.ts",
-    "demo": "tsx scripts/demo.ts"
+    "evaluate:llm": "tsx scripts/evaluate-llm.ts"
   },
   "pnpm": {
     "onlyBuiltDependencies": ["@prisma/client", "@prisma/engines", "esbuild", "prisma"]
   },
   "dependencies": {
-    "@fastify/swagger": "^9.4.0",
-    "@fastify/swagger-ui": "^5.2.0",
     "@prisma/adapter-pg": "^7.0.0",
     "@prisma/client": "^7.0.0",
     "dotenv": "^16.4.5",

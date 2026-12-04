@@ -10,13 +10,6 @@ function clamp01(value: number): number {
   return Math.max(0, Math.min(1, value));
 }
 
-/** Phase 7: a modest nudge (not a weighted signal — see ranking.types.ts) so a
- * USER_STATED memory wins a near-tie against an equally-relevant LLM_DERIVED
- * reflection, without meaningfully displacing a reflection that's genuinely
- * more relevant. Deliberately small and fixed rather than configurable — this
- * is a tie-breaker, not a ranking dimension. */
-const LLM_DERIVED_SCORE_MULTIPLIER = 0.95;
-
 export function calculateFinalScore(
   features: MemoryRankingFeatures,
   weights: MemoryRankingWeights,
@@ -46,10 +39,9 @@ export function rankMemories(
       confidenceScore: clamp01(candidate.confidence),
       recencyScore: calculateRecencyScore(candidate.createdAt, now, recencyDecayDays),
     };
-    const rawScore = calculateFinalScore(breakdown, weights);
     return {
       candidate,
-      score: candidate.origin === 'LLM_DERIVED' ? rawScore * LLM_DERIVED_SCORE_MULTIPLIER : rawScore,
+      score: calculateFinalScore(breakdown, weights),
       breakdown,
     };
   });

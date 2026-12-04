@@ -15,4 +15,5 @@ export async function buildTestApp(deps: BuildAppDeps = {}): Promise<FastifyInst
 
 export async function resetDb(): Promise<void> {
   await prisma.memory.deleteMany();
+  await prisma.chatSession.deleteMany();
 }

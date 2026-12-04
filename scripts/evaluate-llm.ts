@@ -2,16 +2,14 @@ import 'dotenv/config';
 import { loadEnv } from '../src/config/env.js';
 import { OpenAIProvider } from '../src/modules/memory-formation/openai-provider.js';
 import { MemoryExtractor } from '../src/modules/memory-formation/memory-extractor.js';
-import { ReflectionAnalyzer } from '../src/modules/reflection/reflection.analyzer.js';
 
 /**
- * Optional, real-LLM sanity check for the two things a fake LLM can't judge:
- * whether the model actually follows the false-memory rule (PART 15) and
- * whether it produces a grounded reflection (PART 16). No database is
- * touched — MemoryExtractor.extract() and ReflectionAnalyzer.analyze() only
- * call the LLM, so this never risks real data. `pnpm evaluate` (the required
- * suite) never depends on this — it's a bonus check, and a missing API key
- * skips it cleanly rather than failing.
+ * Optional, real-LLM sanity check for the thing a fake LLM can't judge:
+ * whether the model actually follows the false-memory rule (PART 15). No
+ * database is touched — MemoryExtractor.extract() only calls the LLM, so this
+ * never risks real data. `pnpm evaluate` (the required suite) never depends on
+ * this — it's a bonus check, and a missing API key skips it cleanly rather
+ * than failing.
  */
 async function main(): Promise<void> {
   const env = loadEnv();
@@ -23,7 +21,6 @@ async function main(): Promise<void> {
 
   const llm = new OpenAIProvider({ apiKey: env.LLM_API_KEY, model: env.LLM_MODEL });
   const extractor = new MemoryExtractor(llm);
-  const analyzer = new ReflectionAnalyzer(llm);
 
   console.log('Memora Real-LLM Evaluation');
   console.log('===========================\n');
@@ -48,20 +45,6 @@ async function main(): Promise<void> {
     const passed = candidates.length >= 1;
     if (!passed) failures++;
     console.log(`${passed ? 'PASS' : 'FAIL'}: "${statement}" -> ${candidates.length} memories extracted`);
-  }
-
-  console.log('\nReflection grounding (PART 16)');
-  console.log('--------------------------------');
-  const sourceA = { id: '00000000-0000-0000-0000-000000000001', content: 'I prefer TypeScript.' };
-  const sourceB = { id: '00000000-0000-0000-0000-000000000002', content: 'I use PostgreSQL.' };
-  const result = await analyzer.analyze([sourceA, sourceB]);
-  if (result.reflection === null) {
-    console.log(`PASS (conservative): model declined to reflect — reason: "${result.reason}"`);
-  } else {
-    const evidenceValid = result.reflection.evidenceMemoryIds.every((id) => [sourceA.id, sourceB.id].includes(id));
-    if (!evidenceValid) failures++;
-    console.log(`${evidenceValid ? 'PASS' : 'FAIL'}: evidence ids ⊆ supplied memories`);
-    console.log(`  content: "${result.reflection.content}"`);
   }
 
   console.log(`\n${failures === 0 ? 'All real-LLM checks passed.' : `${failures} real-LLM check(s) failed.`}`);

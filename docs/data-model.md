@@ -1,20 +1,20 @@
 # Data model
 
-The full schema is [prisma/schema.prisma](../prisma/schema.prisma) — this doc explains
-*why* each part is shaped the way it is, which the schema file's comments only partly
-cover.
+The full schema is [prisma/schema.prisma](../prisma/schema.prisma) — this doc explains *why*
+each part is shaped the way it is, which the schema file's comments only partly cover.
 
-## Two tables, on purpose
+## Three models
 
-There are exactly two models: `Memory` and `MemoryRelationship`. Every capability in this
-system — search, lifecycle, conflict resolution, consolidation, the memory graph,
-reflection — reads and writes one or both of these tables. There is no separate
-`conversations`, `sessions`, `conflicts`, `consolidations`, or `reflections` table. Before
-adding a new table for a new feature, check whether it's actually a new *fact about a
+- `Memory` and `MemoryRelationship` are the memory engine: every capability — search,
+  lifecycle, conflict resolution, consolidation — reads and writes one or both.
+- `ChatSession` is the proxy's session state: one small row per `x-memora-session-id`
+  holding the rolling conversation summary. It's the only thing the proxy keeps between
+  requests.
+
+There is no separate `conversations`, `messages`, `conflicts`, or `consolidations` table.
+Before adding a new table for a new feature, check whether it's actually a new *fact about a
 memory* (→ a column on `Memory`) or a new *relationship between memories* (→ a row in
-`MemoryRelationship` with a new enum value) — both of the last two major features
-(reflection, the memory graph) turned out to be the latter, which is why neither needed a
-schema change beyond one new enum value.
+`MemoryRelationship` with a new enum value).
 
 ## `Memory`
 
@@ -25,26 +25,25 @@ schema change beyond one new enum value.
 | `content` | text | The memory itself, as a natural-language sentence. Everything else on this row is metadata *about* this sentence. |
 | `importance` | float 0-1 | How significant the LLM judged this to be, at extraction time. Never changes after creation — see [glossary.md](glossary.md) for why this is distinct from `confidence` and `strength`. |
 | `confidence` | float 0-1 | How certain the LLM was this is actually true, at extraction time. Also fixed at creation. |
-| `metadata` | JSON, nullable | An escape hatch for anything not worth a first-class column. Not indexed, not searched — if you find yourself querying inside it, that's a sign it should be a real column instead. |
-| `embedding` | `vector(1536)`, nullable | See "Why the embedding column is invisible to Prisma" below. Nullable because plain `POST /memories` never embeds — only the extraction pipeline does; search simply skips rows where this is `NULL`. |
-| `accessCount` / `lastAccessedAt` / `strength` | int / timestamp / float | Lifecycle state — see [glossary.md](glossary.md) for what each answers. Updated only through actual retrieval (reinforcement) or the lifecycle maintenance script (decay/archive), never directly. |
+| `metadata` | JSON, nullable | An escape hatch for anything not worth a first-class column. Not indexed, not searched — if you find yourself querying inside it, that's a sign it should be a real column. |
+| `embedding` | `vector(1536)`, nullable | See "Why the embedding column is invisible to Prisma" below. Nullable because search simply skips rows where it's `NULL`; the maintenance backfill cron fills any that are missing. |
+| `accessCount` / `lastAccessedAt` / `strength` | int / timestamp / float | Lifecycle state — see [glossary.md](glossary.md) for what each answers. Updated only through actual recall (reinforcement) or the lifecycle maintenance cron (decay/archive), never directly. |
 | `status` | `ACTIVE` \| `ARCHIVED` \| `SUPERSEDED` | Whether this memory is currently searchable, and if not, *why* — see [glossary.md](glossary.md) for the archived-vs-superseded distinction. |
-| `origin` | `USER_STATED` \| `LLM_DERIVED` | Provenance: did the user actually say this, or did the system infer it? Defaults to `USER_STATED`; the *only* code path that ever sets `LLM_DERIVED` is `ReflectionRepository.persistReflection` — there's no public API parameter that accepts it, by design. |
-| `createdAt` / `updatedAt` | timestamps | Standard, but `createdAt` also directly determines "which memory is newer" for supersession direction checks — it's load-bearing for conflict resolution, not just an audit field. |
+| `createdAt` / `updatedAt` | timestamps | Standard, but `createdAt` also directly determines "which memory is newer" for supersession direction checks — load-bearing for conflict resolution, not just an audit field. |
 
 ### Why the embedding column is invisible to Prisma
 
-Prisma has no native type for pgvector's `vector`, so it's declared
-`Unsupported("vector(1536)")`. That makes it disappear from Prisma Client's generated
-type entirely — no `select`, no `create`/`update` field for it. Every embedding read or
-write goes through hand-written, parameterized raw SQL in
+Prisma has no native type for pgvector's `vector`, so it's declared `Unsupported("vector(1536)")`.
+That makes it disappear from Prisma Client's generated type entirely — no `select`, no
+`create`/`update` field for it. Every embedding read or write goes through hand-written,
+parameterized raw SQL in
 [`memory.repository.ts`](../src/modules/memories/memory.repository.ts) (`$queryRaw` /
-`$executeRaw`, never string concatenation). If you need to touch embeddings, that file is
-the only place to look — nowhere else in the codebase reads or writes the column.
+`$executeRaw`, never string concatenation). If you need to touch embeddings, that file is the
+only place to look.
 
 1536 is `text-embedding-3-small`'s output size. Changing `EMBEDDING_DIMENSIONS` means
-switching embedding models, and requires a new migration to widen the column — it is not
-a config-only change, because the column width is baked into the schema.
+switching embedding models, and requires a new migration to widen the column — it is not a
+config-only change, because the column width is baked into the schema.
 
 ## `MemoryRelationship`
 
@@ -52,58 +51,55 @@ a config-only change, because the column width is baked into the schema.
 | --- | --- | --- |
 | `sourceMemoryId` | UUID → `Memory.id` | Always the *newer or derived* memory in the pair. |
 | `targetMemoryId` | UUID → `Memory.id` | Always the *older or evidence* memory in the pair. |
-| `relationshipType` | `SUPERSEDES` \| `REFINES` \| `COEXISTS` \| `CONSOLIDATES` \| `DERIVED_FROM` | What kind of relationship this is — see the table below. |
-| `confidence` | float | How confident the LLM was in this relationship (or `1.0` for the two system-assigned types, `CONSOLIDATES`/`DERIVED_FROM`, which aren't a judgment call). |
-| `reason` | text | The LLM's stated justification. Kept purely for auditability/debuggability — nothing in the app re-parses it. |
+| `relationshipType` | enum (see table) | What kind of relationship this is. |
+| `confidence` | float | How confident the LLM was (or `1.0` for `CONSOLIDATES`, which isn't a judgment call — just provenance). |
+| `reason` | text | The LLM's stated justification. Kept purely for auditability — nothing in the app re-parses it. |
 | `createdAt` | timestamp | When the relationship was recorded. |
 
-**The source-always-newer convention** is the one rule to remember when reading or
-writing to this table: `A SUPERSEDES B` means A is newer and replaces B; `reflection
-DERIVED_FROM sourceMemory` means the reflection (newer, derived) points at its evidence
-(older, the thing it was derived from). This is why traversal (the memory graph) has to
-walk edges in *both* directions even though storage has one fixed direction — starting
-from B and asking "what's connected to me?" must still find the A that supersedes it.
+**The source-always-newer convention** is the one rule to remember: `A SUPERSEDES B` means A
+is newer and replaces B. Storage uses one fixed direction, which is why anything that reads
+the graph has to consider edges in both directions.
 
 | Type | Meaning | Who creates it |
 | --- | --- | --- |
 | `SUPERSEDES` | Source replaces target; target becomes `SUPERSEDED` | Conflict resolution (LLM-classified, app-validated) |
 | `REFINES` | Source adds detail to target; target stays `ACTIVE` | Conflict resolution |
 | `COEXISTS` | Both are true at once; target stays `ACTIVE` | Conflict resolution |
-| `CONSOLIDATES` | Source is a merge of one or more targets; targets become `ARCHIVED` | Consolidation (confidence always `1.0` — it's not a judgment call, just provenance) |
-| `DERIVED_FROM` | Source is a reflection; target is one piece of evidence it cites | Reflection (confidence always `1.0`, same reasoning) |
+| `CONSOLIDATES` | Source is a merge of one or more targets; targets become `ARCHIVED` | Consolidation cron (confidence always `1.0`) |
 
 **Constraints that matter:** a unique index on `(sourceMemoryId, targetMemoryId,
-relationshipType)` makes creating the identical relationship twice a no-op (an `upsert`,
-not an error) rather than a duplicate row — this is what makes conflict resolution safe to
-re-run. A hand-added database `CHECK` constraint (`source_memory_id != target_memory_id`)
-backstops the application-level self-relationship rejection at the data layer, in case
-that check is ever bypassed higher up. Both foreign keys cascade on delete.
+relationshipType)` makes creating the identical relationship twice a no-op rather than a
+duplicate row — this is what makes conflict resolution safe to re-run. A hand-added database
+`CHECK` constraint (`source_memory_id != target_memory_id`) backstops the application-level
+self-relationship rejection at the data layer. Both foreign keys cascade on delete.
+
+## `ChatSession`
+
+| Field | Type | Why it exists |
+| --- | --- | --- |
+| `id` | string | The `x-memora-session-id` the caller sends. Supplied by the client, not generated. |
+| `summary` | text | The rolling summary of this session's older turns, rebuilt incrementally by the proxy. |
+| `summarizedCount` | int | How many leading turns `summary` already covers, so each request only re-summarizes turns that have newly overflowed. |
+| `createdAt` / `updatedAt` | timestamps | Standard. |
+
+This is the proxy's entire persistent footprint beyond the memory tables. It's written only
+by `proxy.repository.ts`.
 
 ## Migrations are the source of truth
 
 Schema changes go through `prisma migrate dev` (creates and applies a migration file) —
-`prisma db push` is never used, because a migration file is the record of *what changed
-and when*, which matters for a schema that's evolved incrementally:
-
-```
-init  →  +pgvector column  →  +full-text index  →  +lifecycle columns
-      →  +relationships table  →  +origin column & DERIVED_FROM
-```
-
-Two migrations needed hand-editing after generation because Prisma's schema DSL can't
-express what they needed: the `CHECK` constraint above (self-relationship rejection) and
-the initial `CREATE EXTENSION IF NOT EXISTS vector`. If you need a raw SQL migration
-Prisma can't generate for you, `prisma migrate dev --create-only` gives you an empty
-migration file to hand-edit — search the migrations folder for an example.
+`prisma db push` is never used, because the migration file is the record of *what changed and
+when*. Two migrations needed hand-editing after generation because Prisma's DSL can't express
+what they needed: the `CHECK` constraint above (self-relationship rejection) and the initial
+`CREATE EXTENSION IF NOT EXISTS vector`. If you need a raw-SQL migration Prisma can't generate
+for you, `prisma migrate dev --create-only` gives you an empty migration file to hand-edit.
 
 ## Enums are strings in TypeScript
 
-Prisma stores `MemoryType`/`MemoryStatus`/`MemoryOrigin`/`MemoryRelationshipType` as
-Postgres enums, and the generated client types them as uppercase string unions
-(`'SEMANTIC' | 'EPISODIC' | 'PROCEDURAL'`). Every module has a small
-`toDbX`/`fromDbX` pair of functions (e.g. `toDbMemoryType`/`fromDbMemoryType` in
-`memory.types.ts`) that convert between that and the lowercase version used over HTTP and
-in Zod schemas (`'semantic'`). If you add a new enum value, it needs to exist in three
-places: the Prisma schema (uppercase), the relevant `MEMORY_*`/`*_TYPES` array in a
-`*.schema.ts` file (lowercase), and nowhere else — the conversion functions are generic
-over the array, not hand-written per value.
+Prisma stores the enums as Postgres enums and the generated client types them as uppercase
+string unions (`'SEMANTIC' | 'EPISODIC' | 'PROCEDURAL'`). Each module has a small
+`toDbX`/`fromDbX` pair (e.g. `toDbMemoryType`/`fromDbMemoryType` in `memory.types.ts`) that
+converts between that and the lowercase version used in Zod schemas and app code
+(`'semantic'`). A new enum value needs to exist in two places: the Prisma schema (uppercase)
+and the relevant `MEMORY_*`/`*_TYPES` array in a `*.schema.ts` file (lowercase) — the
+conversion functions are generic over the array, not hand-written per value.

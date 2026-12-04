@@ -22,9 +22,9 @@ const plexMono = IBM_Plex_Mono({
 });
 
 export const metadata: Metadata = {
-  title: 'Memora — long-term memory engine for AI agents',
+  title: 'Memora — an OpenAI-compatible memory proxy for AI agents',
   description:
-    'A long-term memory engine for AI agents — architecture, capabilities, and a real retrieval-quality evaluation.',
+    'A long-term memory engine that drops in as an OpenAI-compatible proxy — architecture, capabilities, and a real retrieval-quality evaluation.',
 };
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {

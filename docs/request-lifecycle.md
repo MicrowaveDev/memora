@@ -1,130 +1,123 @@
-# Request lifecycle: four traces
+# Request lifecycle
 
-The best way to actually understand this codebase is to follow one request through every
-file it touches. These four traces cover the range from simplest to most involved.
+There's one request that matters — a chat completion — and everything the memory engine does
+hangs off it. This doc traces that request through every file it touches, then expands the
+two engine flows it triggers (recall and save) on their own.
 
-## 1. `POST /api/v1/memories/search` — the simplest full round trip
+## The main trace: `POST /v1/chat/completions`
 
 ```
-memory.routes.ts        registers the route, attaches searchMemoriesSchema (Zod)
+proxy.routes.ts        builds the dependency graph (search + formation + conflict + proxy
+                       services) from app.prisma, registers the route — NO body schema, so
+                       the request is forwarded verbatim and nothing gets stripped
   ↓
-memory.controller.ts    search() — one line: calls searchService.search(req.body)
-  ↓
-memory-search.service.ts  MemorySearchService.search()
+proxy.controller.ts    chatCompletions()
+  ├─ validate: body.messages must be an array (else 400, OpenAI-shaped error)
+  ├─ sessionId = req.headers['x-memora-session-id']        (undefined → passthrough mode)
+  ├─ userTurn  = isUserTurn(messages)                      (last message is role "user")
+  ├─ messages  = await service.prepare(sessionId, messages, userTurn)   ← memory injection
+  ├─ fetch `${PROXY_UPSTREAM_BASE_URL}/chat/completions`
+  │     with the caller's own Authorization header passed straight through
+  ├─ relay the upstream response VERBATIM (status, content-type, body)
+  │     └─ if body.stream: pipe the SSE through while buffering it to reconstruct
+  │        the assistant text for the save (relayStream)
+  └─ if upstream.ok && userTurn && sessionId:  service.persist(userText, assistantText)
+                                               ← fire-and-forget, after the response is sent
+```
+
+Two things define the whole design here. First, **the response is never touched** — Memora
+relays exactly what the provider returned, tool calls and all, which is why there's no body
+schema on the route and why the controller forwards raw bytes rather than a parsed object.
+Second, **the save happens after the response and can't affect it** — `persist` is not
+awaited, so a failed extraction is a missed improvement, never a failed completion.
+
+## Memory injection: `ProxyService.prepare`
+
+```
+proxy.service.ts   prepare(sessionId, messages, userTurn)
+  ├─ no sessionId, or not a user turn?  →  return messages unchanged (pure passthrough)
+  ├─ splitLeadingSystem(messages)        → keep the caller's own system prompt in front
+  ├─ recallFacts(userText)               → hybrid search, top PROXY_RECALL_LIMIT memories
+  │                                         (on failure: [] — answer with less memory, never throw)
+  ├─ rollUpOlderTurns(sessionId, convo)  → fold turns past CONVERSATION_SUMMARY_TRIGGER_CHARS
+  │                                         into a cached rolling summary; keep the last
+  │                                         CONVERSATION_KEEP_RECENT_MESSAGES turns verbatim
+  ├─ buildMemoryContent(facts, summary)  → one system message: "known facts" + "summary so far"
+  └─ return [ ...callerSystem, memoryMessage, ...recentTurns ]
+```
+
+`rollUpOlderTurns` is the only stateful part. It reads the session's cached summary and
+`summarizedCount` from `chat_sessions`, and only re-summarizes turns that have *newly*
+overflowed past the kept-recent window — so each request summarizes at most the handful of
+turns that just aged out, not the whole history. If the summarize call fails, it forwards the
+full unshrunk history rather than dropping turns it hasn't actually summarized. It assumes an
+append-only history per session id; see the `ponytail:` note in the file for the edited-
+transcript caveat.
+
+A non-user turn (the message right after a tool call) skips all of this and is forwarded
+untouched — Memora never interferes mid-tool-loop.
+
+## Recall: `MemorySearchService.search` (the simplest engine flow)
+
+This is what `recallFacts` calls, and it's a clean, synchronous-looking pipeline:
+
+```
+memory-search.service.ts   search({ query, limit })
   ├─ embeddingProvider.embed(query)                 → a vector
   ├─ memoryRepo.findSimilarMemories(vector)          → semantic candidates (raw SQL, pgvector)
   ├─ memoryRepo.findKeywordCandidates(query)          → keyword candidates (raw SQL, tsvector)
   ├─ mergeCandidates(...)                            → one array, deduped by id
   ├─ rankMemories(...)                               → scored + sorted (pure function, no I/O)
-  ├─ lifecycleService.recordAccessAndReinforce(...)  → side effect on what's actually returned
+  ├─ lifecycleService.recordAccessAndReinforce(...)  → reinforces the memories actually returned
   └─ returns { query, memories }
-  ↓
-back through controller → Fastify serializes against the response Zod schema
 ```
 
-Two things worth noticing here: the two database queries (semantic, keyword) run in
-parallel and each return *full rows*, not ids — there's no third query that fetches
-memories by id afterward (see [architecture.md](architecture.md) on avoiding N+1).
-And `rankMemories` in the middle is a pure function — no repository, no provider, nothing
-async — which is why it has plain unit tests with zero setup (see
-[testing.md](testing.md)).
+The two database queries (semantic, keyword) each return *full rows*, not ids — there's no
+third query to fetch memories by id afterward. `rankMemories` in the middle is a pure
+function with plain unit tests and zero setup (see [testing.md](testing.md)).
 
-## 2. `POST /api/v1/memory/extract-and-save` — one endpoint, two modules
+## Save: `MemoryFormationService.extractAndSave` (two modules, one call)
+
+This is what `persist` calls, with the completed `[user, assistant]` exchange as its
+"conversation":
 
 ```
-memory-formation.routes.ts   registers the route
-  ↓
-memory-formation.controller.ts   extractAndSave()
-  ↓
-memory-formation.service.ts   MemoryFormationService.extractAndSave()
-  ├─ extractor.extract(conversation)         → MemoryExtractor calls the LLM,
-  │                                             returns Zod-validated candidates
-  ├─ per candidate: normalize + check duplicates
-  │     (in-batch, via a Set; against the DB, via memoryService.listMemories)
-  ├─ embedCandidates(survivors)               → one batched embedding call for
-  │                                             everything that survived dedup
+memory-formation.service.ts   extractAndSave(conversation)
+  ├─ extractor.extract(conversation)         → MemoryExtractor calls the LLM, returns
+  │                                             Zod-validated candidate memories
+  ├─ per candidate: normalize + dedup         (in-batch via a Set; against the DB via a lookup)
+  ├─ embedCandidates(survivors)               → one batched embedding call for everything
+  │                                             that survived dedup
   ├─ per survivor: memoryService.createMemoryWithEmbedding(...)
   │     then: conflictService.analyzeAndPersist(newMemory, itsEmbedding)
-  │       (this is where a second module enters — conflict resolution
-  │        runs automatically after every accepted memory)
+  │       ← a SECOND module: conflict resolution runs automatically after each accepted memory
   └─ returns { created, skipped }
 ```
 
-The conflict-analysis call is wrapped in its own `try`/`catch` inside the loop: if it
-throws, the error is logged and swallowed, and the memory that was just created stays
-created. This is deliberate and asymmetric with the embedding step just above it — an
-embedding failure *does* abort that memory's creation (a memory nobody can find via search
-is a real bug), but a conflict-analysis failure doesn't (a memory with an undetected
-relationship is a missed nice-to-have, not broken data). See
-`memory-formation.service.ts` for exactly where this branches.
+The conflict-analysis call is wrapped in its own `try`/`catch` inside the loop: if it throws,
+the error is logged and swallowed, and the just-created memory stays created. This is
+deliberately asymmetric with the embedding step above it — an embedding failure *does* abort
+that memory's creation (a memory nobody can find via search is a real bug), but a
+conflict-analysis failure doesn't (a memory with an undetected relationship is a missed
+nice-to-have, not broken data).
 
-## 3. `POST /api/v1/memories/reflect` — validate before you spend money, spend money before you write
+## Conflict resolution: validate before you write
 
-```
-reflection.routes.ts → reflection.controller.ts → reflection.service.ts
-  ReflectionService.reflect()
-  ├─ (if includeGraph) graphService.getGraph(seed, depth, maxNodes)
-  │     → expand to a bounded set of ACTIVE, USER_STATED candidate memories
-  ├─ memoryRepo.findByIds(sourceIds)
-  ├─ reject if any source is not ACTIVE               (before any LLM call)
-  ├─ reject if any source is LLM_DERIVED               (before any LLM call —
-  │                                                      this is the no-recursive-
-  │                                                      reflection rule)
-  ├─ analyzer.analyze(sources)                         → the LLM call — can now be
-  │                                                      trusted to have run against
-  │                                                      a genuinely valid input set
-  ├─ if the model declined: return { memory: null, reason }, nothing written
-  ├─ verify every evidenceMemoryId ⊆ the supplied sources  (still before any write —
-  │                                                          this is what stops a
-  │                                                          hallucinated id from
-  │                                                          ever reaching the DB)
-  ├─ embeddingProvider.embed(reflectionContent)         → still before any write
-  └─ reflectionRepo.persistReflection(...)              → the ONLY step that writes:
-        one transaction, creates the memory (origin=LLM_DERIVED) +
-        one DERIVED_FROM relationship per cited evidence id
-```
-
-The ordering here is the whole point of the module: every check that can reject the
-request runs *before* the two expensive/external calls (the LLM, the embedding model),
-and both of those run *before* the one transaction that actually writes anything. A
-failure at any step before the transaction leaves the database completely untouched —
-there's no code path that partially writes a reflection. `consolidation.service.ts`
-follows the identical shape for the same reason.
-
-## 4. `POST /api/v1/agent/chat` — composition, not a new pipeline
+`conflictService.analyzeAndPersist` follows the ordering every write-after-LLM flow in this
+codebase uses — reject what's already invalid, call the LLM, validate its output, then (and
+only then) write:
 
 ```
-agent.routes.ts     constructs its OWN MemorySearchService and MemoryFormationService —
-                    see architecture.md on why this isn't shared with the other route
-                    plugins that also construct one
-  ↓
-agent.controller.ts → agent.service.ts
-  AgentService.chat(message, debug)
-  ├─ recall(message)                    → calls the SAME MemorySearchService.search()
-  │                                        used by POST /memories/search. Wrapped in
-  │                                        try/catch: on failure, returns [] instead
-  │                                        of throwing — the turn continues without
-  │                                        long-term memory rather than failing outright
-  ├─ buildAgentPrompt(message, recalled)  → agent.prompt.ts labels each memory
-  │                                        USER-STATED or DERIVED REFLECTION
-  ├─ llmProvider.generateStructured(prompt, agentResponseLLMSchema)
-  │     → NOT wrapped in a silent fallback: failure here throws
-  │       AgentResponseFailedError, a real 502. There's nothing useful
-  │       to return if the model itself fails.
-  ├─ formMemories(message, responseText)  → calls the SAME
-  │                                        MemoryFormationService.extractAndSave()
-  │                                        used by POST /memory/extract-and-save,
-  │                                        with this turn's exchange as its
-  │                                        "conversation." Wrapped in try/catch:
-  │                                        failure here is logged and swallowed —
-  │                                        the response the caller already
-  │                                        received is unaffected
-  └─ returns { response, memoriesUsed, debug? }
+conflict.service.ts   analyzeAndPersist(newMemory, embedding)
+  ├─ memoryRepo.findSimilarMemories(embedding)   → a few ACTIVE candidates (none → done)
+  ├─ analyzer.analyze(newMemory, candidates)      → the LLM proposes supersedes/refines/coexists
+  ├─ gate: confidence threshold
+  │        direction check (only a newer memory supersedes an older one)
+  │        hallucinated-id check (the LLM only referenced memories it was shown)
+  └─ survives all three?  →  conflict.repository persists the relationship
+        (+ flips the target to SUPERSEDED, only for SUPERSEDES)
 ```
 
-Nothing here is agent-specific except the prompt builder and the three try/catch
-boundaries around it. The recall step and the memory-formation step are the *exact same
-service methods* wired for the plain memory API — this is what "the agent is just another
-caller" (see the top-level README's architecture diagram) means concretely: if you fix a
-bug in `MemorySearchService.search()`, the agent gets the fix for free, because it isn't
-running a copy.
+`consolidation.service.ts` follows the identical shape — every external call succeeds before
+the one transaction that writes, so a failure anywhere before it leaves the database exactly
+as it was. See [conventions.md](conventions.md#moneystate-changing-operations-validate-before-they-spend).

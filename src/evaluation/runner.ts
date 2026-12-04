@@ -15,11 +15,6 @@ import { MemoryExtractor } from '../modules/memory-formation/memory-extractor.js
 import { MemoryFormationService } from '../modules/memory-formation/memory-formation.service.js';
 import { FakeLLMProvider } from '../modules/memory-formation/fake-llm-provider.js';
 import { FakeEmbeddingProvider } from '../modules/embeddings/fake-embedding.provider.js';
-import { GraphRepository } from '../modules/graph/graph.repository.js';
-import { GraphService } from '../modules/graph/graph.service.js';
-import { ReflectionAnalyzer } from '../modules/reflection/reflection.analyzer.js';
-import { ReflectionRepository } from '../modules/reflection/reflection.repository.js';
-import { ReflectionService } from '../modules/reflection/reflection.service.js';
 import { EvaluationService } from './evaluation.service.js';
 import { memoryEvaluationDataset } from './datasets/memory-evaluation.js';
 import type { EvaluationReport, RetrievalMetricsSummary } from './types.js';
@@ -70,16 +65,6 @@ export async function buildEvaluationService(prisma: PrismaClient): Promise<Eval
     conflictService,
   );
 
-  const graphService = new GraphService(memoryRepo, new GraphRepository(prisma));
-  const reflectionService = new ReflectionService(
-    memoryRepo,
-    new ReflectionRepository(prisma),
-    new ReflectionAnalyzer(llmProvider),
-    embeddingProvider,
-    EMBEDDING_DIMENSIONS,
-    graphService,
-  );
-
   return new EvaluationService({
     memoryRepo,
     searchService,
@@ -87,7 +72,6 @@ export async function buildEvaluationService(prisma: PrismaClient): Promise<Eval
     embeddingProvider,
     llmProvider,
     formationService,
-    reflectionService,
   });
 }
 
@@ -129,22 +113,6 @@ export function printReport(report: EvaluationReport): boolean {
   printChecks('Deduplication', report.deduplication);
   printChecks('False-Memory Resistance (deterministic pipeline check only — see PART 26 for real-LLM judgment)', report.falseMemory);
 
-  const groundedCases = report.reflection.filter((r) => r.expectedOutcome === 'grounded');
-  const rejectedCases = report.reflection.filter((r) => r.expectedOutcome === 'rejected');
-  console.log('\nReflection');
-  console.log('----------');
-  console.log(
-    `Grounded/declined-correctly reflections: ${groundedCases.filter((r) => r.passed).length}/${groundedCases.length}`,
-  );
-  console.log(
-    `Ungrounded reflections correctly rejected: ${rejectedCases.filter((r) => r.passed).length}/${rejectedCases.length}`,
-  );
-  for (const r of report.reflection) {
-    if (!r.passed) {
-      console.log(`  FAIL: ${r.name}${r.detail ? ` (${r.detail})` : ''}`);
-    }
-  }
-
   const allChecks = [
     ...report.lifecycle,
     ...report.conflictResolution,
@@ -152,7 +120,6 @@ export function printReport(report: EvaluationReport): boolean {
     ...report.falseMemory,
   ];
   const booleanChecksPassed = allChecks.every((c) => c.passed);
-  const reflectionPassed = report.reflection.every((r) => r.passed);
   const retrievalPassed =
     report.hybrid.summary.recallAt5 >= MIN_HYBRID_RECALL_AT_5 &&
     report.hybrid.summary.hitRateAt5 >= MIN_HYBRID_HIT_RATE_AT_5 &&
@@ -162,9 +129,8 @@ export function printReport(report: EvaluationReport): boolean {
   console.log('-------');
   console.log(`Retrieval thresholds met: ${retrievalPassed ? 'PASS' : 'FAIL'}`);
   console.log(`All quality checks passed: ${booleanChecksPassed ? 'PASS' : 'FAIL'}`);
-  console.log(`All reflection cases behaved correctly: ${reflectionPassed ? 'PASS' : 'FAIL'}`);
 
-  return booleanChecksPassed && reflectionPassed && retrievalPassed;
+  return booleanChecksPassed && retrievalPassed;
 }
 
 async function main(): Promise<void> {

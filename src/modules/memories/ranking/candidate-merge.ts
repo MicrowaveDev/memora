@@ -13,7 +13,6 @@ function rowFields(row: MemoryRow): Omit<RankingCandidate, 'semanticSimilarity' 
     lastAccessedAt: row.lastAccessedAt,
     strength: row.strength,
     status: row.status,
-    origin: row.origin,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   };

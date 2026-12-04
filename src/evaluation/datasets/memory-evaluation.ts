@@ -38,11 +38,10 @@ export const memoryEvaluationDataset: MemoryEvaluationDataset = {
     { key: 'code-comment-pref', content: 'I prefer minimal code comments, only explaining non-obvious logic.', memoryType: 'procedural', importance: 0.45 },
     { key: 'weekend-coding', content: 'I like working on side projects on weekends.', memoryType: 'episodic', importance: 0.25 },
     {
-      key: 'reflection-backend',
+      key: 'backend-focus',
       content: 'The user is focused on TypeScript-based backend development using Fastify and PostgreSQL.',
       memoryType: 'semantic',
       importance: 0.75,
-      origin: 'llm_derived',
     },
     { key: 'coffee', content: 'I drink coffee while coding.', memoryType: 'episodic', importance: 0.2 },
   ],
@@ -72,7 +71,7 @@ export const memoryEvaluationDataset: MemoryEvaluationDataset = {
     { id: 'q22', category: 'semantic', description: 'deployment approach', query: 'How does the user deploy backend services?', relevantKeys: ['deploy-pref'] },
     { id: 'q23', category: 'semantic', description: 'migration tool', query: 'What tool does the user use for database migrations?', relevantKeys: ['db-migration-tool'] },
     { id: 'q24', category: 'semantic', description: 'comment style', query: "What's the user's preference on code comments?", relevantKeys: ['code-comment-pref'] },
-    { id: 'q25', category: 'reflection', description: 'derived reflection should itself be retrievable', query: "What is the user's overall backend development focus?", relevantKeys: ['reflection-backend'] },
+    { id: 'q25', category: 'semantic', description: 'a higher-level summary memory should be retrievable', query: "What is the user's overall backend development focus?", relevantKeys: ['backend-focus'] },
     { id: 'q26', category: 'semantic', description: 'drink while coding', query: 'What does the user drink while coding?', relevantKeys: ['coffee'] },
   ],
 };

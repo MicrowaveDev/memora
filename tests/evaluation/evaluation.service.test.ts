@@ -34,9 +34,6 @@ describe('Evaluation suite (Phase 8)', () => {
     for (const check of [...report.lifecycle, ...report.conflictResolution, ...report.deduplication, ...report.falseMemory]) {
       expect(check.passed, `${check.name}: ${check.detail ?? ''}`).toBe(true);
     }
-    for (const r of report.reflection) {
-      expect(r.passed, `${r.name}: ${r.detail ?? ''}`).toBe(true);
-    }
   });
 
   it('never lets an archived or superseded memory leak into the top 5 for any query', async () => {
@@ -58,16 +55,5 @@ describe('Evaluation suite (Phase 8)', () => {
     const evaluationService = await buildEvaluationService(prisma);
     const [result] = await evaluationService.checkSupersessionMechanism();
     expect(result?.passed).toBe(true);
-  });
-
-  it('rejects ungrounded reflections and accepts grounded ones', async () => {
-    const evaluationService = await buildEvaluationService(prisma);
-    const results = await evaluationService.checkReflectionGrounding();
-    expect(results.length).toBeGreaterThan(0);
-    for (const r of results) {
-      expect(r.passed, `${r.name}: ${r.detail ?? ''}`).toBe(true);
-    }
-    expect(results.filter((r) => r.expectedOutcome === 'rejected').length).toBeGreaterThan(0);
-    expect(results.filter((r) => r.expectedOutcome === 'grounded').length).toBeGreaterThan(0);
   });
 });

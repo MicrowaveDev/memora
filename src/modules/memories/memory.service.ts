@@ -3,7 +3,6 @@ import { NotFoundError } from '../../common/errors/app-error.js';
 import type { CreateMemoryInput, ListMemoriesQuery, UpdateMemoryInput } from './memory.schema.js';
 import { MemoryRepository } from './memory.repository.js';
 import {
-  fromDbMemoryOrigin,
   fromDbMemoryStatus,
   fromDbMemoryType,
   type MemoryRow,
@@ -20,7 +19,6 @@ export interface MemoryDto {
   lastAccessedAt: string | null;
   strength: number;
   status: string;
-  origin: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -45,7 +43,6 @@ export const toMemoryDto = (memory: MemoryRow): MemoryDto => ({
   lastAccessedAt: memory.lastAccessedAt?.toISOString() ?? null,
   strength: memory.strength,
   status: fromDbMemoryStatus(memory.status),
-  origin: fromDbMemoryOrigin(memory.origin),
   createdAt: memory.createdAt.toISOString(),
   updatedAt: memory.updatedAt.toISOString(),
 });

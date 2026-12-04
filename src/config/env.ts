@@ -30,10 +30,28 @@ const envSchema = z
     MEMORY_LIFECYCLE_BATCH_SIZE: z.coerce.number().int().positive().default(100),
     MEMORY_CONFLICT_CANDIDATE_LIMIT: z.coerce.number().int().min(1).max(50).default(5),
     MEMORY_CONFLICT_CONFIDENCE_THRESHOLD: z.coerce.number().min(0).max(1).default(0.75),
-    // How many memories the demo agent (Phase 8) recalls per chat turn — kept
-    // small and separate from MEMORY_CANDIDATE_LIMIT (the internal ranking
-    // candidate pool), since this is what actually gets sent to the LLM.
-    AGENT_RECALL_LIMIT: z.coerce.number().int().min(1).max(20).default(5),
+    // Working-memory (conversation) summarization. A session's stored turns are
+    // folded into a rolling summary once they exceed CONVERSATION_SUMMARY_TRIGGER_CHARS,
+    // always keeping the last CONVERSATION_KEEP_RECENT_MESSAGES turns verbatim.
+    CONVERSATION_SUMMARY_TRIGGER_CHARS: z.coerce.number().int().positive().default(8000),
+    CONVERSATION_KEEP_RECENT_MESSAGES: z.coerce.number().int().min(1).max(100).default(6),
+    // OpenAI-compatible proxy (POST /v1/chat/completions). Upstream is the real
+    // provider the proxy forwards to; the caller's own key rides through in the
+    // Authorization header. Reuses the CONVERSATION_* thresholds for summarization.
+    PROXY_UPSTREAM_BASE_URL: z.string().min(1).default('https://api.openai.com/v1'),
+    PROXY_RECALL_LIMIT: z.coerce.number().int().min(0).max(20).default(5),
+    // Auto-consolidation (opt-in cron: `pnpm memory:consolidate`). OFF by default.
+    // Merges near-duplicate memories so the same fact isn't stored over and over.
+    // SIMILARITY_THRESHOLD is the key safeguard — high means only true duplicates
+    // merge, never distinct facts. MAX_GROUP_SIZE caps how many collapse into one.
+    MEMORY_CONSOLIDATION_ENABLED: z
+      .string()
+      .default('false')
+      .transform((v) => v.toLowerCase() === 'true'),
+    MEMORY_CONSOLIDATION_SIMILARITY_THRESHOLD: z.coerce.number().min(0).max(1).default(0.9),
+    MEMORY_CONSOLIDATION_MAX_GROUP_SIZE: z.coerce.number().int().min(2).max(10).default(3),
+    MEMORY_CONSOLIDATION_MAX_GROUPS_PER_RUN: z.coerce.number().int().min(1).default(50),
+    MEMORY_CONSOLIDATION_SCAN_LIMIT: z.coerce.number().int().min(1).max(5000).default(500),
   })
   .superRefine((data, ctx) => {
     const sum =

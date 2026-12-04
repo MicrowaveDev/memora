@@ -1,4 +1,4 @@
-import type { MemoryOrigin, MemoryStatus, MemoryType } from '../modules/memories/memory.types.js';
+import type { MemoryStatus, MemoryType } from '../modules/memories/memory.types.js';
 
 /** One memory in the evaluation corpus. `key` is a stable local id used to
  * reference this memory from query cases — the real database id is assigned
@@ -9,7 +9,6 @@ export interface EvalMemorySeed {
   memoryType?: MemoryType;
   importance?: number;
   confidence?: number;
-  origin?: MemoryOrigin;
   /** Defaults to 'active'. Set to 'archived'/'superseded' to seed a memory
    * that retrieval must exclude (see PART 12/14: archived + superseded cases). */
   status?: MemoryStatus;
@@ -22,8 +21,7 @@ export type RetrievalCategory =
   | 'unrelated'
   | 'conflict'
   | 'refined'
-  | 'archived'
-  | 'reflection';
+  | 'archived';
 
 export interface RetrievalQueryCase {
   id: string;
@@ -74,13 +72,6 @@ export interface QualityCheckResult {
   detail?: string;
 }
 
-export interface ReflectionEvalCaseResult {
-  name: string;
-  expectedOutcome: 'grounded' | 'rejected';
-  passed: boolean;
-  detail?: string;
-}
-
 export interface EvaluationReport {
   datasetSize: { memories: number; queries: number };
   hybrid: RetrievalEvaluationResult;
@@ -89,5 +80,4 @@ export interface EvaluationReport {
   conflictResolution: QualityCheckResult[];
   deduplication: QualityCheckResult[];
   falseMemory: QualityCheckResult[];
-  reflection: ReflectionEvalCaseResult[];
 }

@@ -1,19 +1,16 @@
 import type { PrismaClient } from '../prisma-client.js';
-import type { AppError } from '../common/errors/app-error.js';
 import type { EmbeddingProvider } from '../modules/embeddings/embedding.provider.js';
 import type { FakeLLMProvider } from '../modules/memory-formation/fake-llm-provider.js';
 import type { MemoryFormationService } from '../modules/memory-formation/memory-formation.service.js';
 import type { MemoryRepository } from '../modules/memories/memory.repository.js';
 import type { MemorySearchService } from '../modules/memories/memory-search.service.js';
 import { toDbMemoryStatus } from '../modules/memories/memory.types.js';
-import type { ReflectionService } from '../modules/reflection/reflection.service.js';
 import { scoreQuery, summarize, type PerQueryScores } from './metrics.js';
 import type {
   EvaluationReport,
   MemoryEvaluationDataset,
   QualityCheckResult,
   QueryEvalDetail,
-  ReflectionEvalCaseResult,
   RetrievalEvaluationResult,
 } from './types.js';
 
@@ -26,7 +23,6 @@ export interface EvaluationDependencies {
    * an exact response before exercising the real service under test. */
   llmProvider: FakeLLMProvider;
   formationService: MemoryFormationService;
-  reflectionService: ReflectionService;
 }
 
 function invertKeyMap(keyToId: Map<string, string>): Map<string, string> {
@@ -55,7 +51,6 @@ export class EvaluationService {
           content: seed.content,
           importance: seed.importance ?? 0.5,
           confidence: seed.confidence ?? 0.9,
-          origin: seed.origin ?? 'user_stated',
         },
         embedding,
       );
@@ -292,161 +287,6 @@ export class EvaluationService {
     ];
   }
 
-  /** Five cases mixing well-grounded reflections with ones that must be
-   * rejected — see README "Reflection Grounding" for the rules being tested. */
-  async checkReflectionGrounding(): Promise<ReflectionEvalCaseResult[]> {
-    const results: ReflectionEvalCaseResult[] = [];
-    const create = (content: string, overrides: { origin?: 'USER_STATED' | 'LLM_DERIVED' } = {}) =>
-      this.deps.memoryRepo.create({ memoryType: 'semantic', content, importance: 0.7, confidence: 0.9 }).then(async (m) => {
-        if (overrides.origin) {
-          await this.deps.prisma.memory.update({ where: { id: m.id }, data: { origin: overrides.origin } });
-        }
-        return m;
-      });
-
-    // Case 1: fully grounded — every cited id belongs to the supplied set.
-    {
-      const a = await create('I prefer TypeScript.');
-      const b = await create('I use PostgreSQL.');
-      this.deps.llmProvider.setResponse((prompt) =>
-        prompt.includes('Memories:')
-          ? {
-              reflection: {
-                content: 'The user prefers TypeScript and uses PostgreSQL.',
-                importance: 0.75,
-                confidence: 0.85,
-                reason: 'both memories support this',
-                evidenceMemoryIds: [a.id, b.id],
-              },
-            }
-          : { memories: [] },
-      );
-      try {
-        const outcome = await this.deps.reflectionService.reflect({
-          memoryIds: [a.id, b.id],
-          includeGraph: false,
-          depth: 2,
-          maxNodes: 50,
-        });
-        const [sourceA, sourceB] = await Promise.all([
-          this.deps.memoryRepo.findById(a.id),
-          this.deps.memoryRepo.findById(b.id),
-        ]);
-        const evidenceIds = outcome.evidence.map((e) => e.id).sort().join(',');
-        const passed =
-          outcome.memory !== null &&
-          outcome.memory.origin === 'llm_derived' &&
-          evidenceIds === [a.id, b.id].sort().join(',') &&
-          sourceA?.origin === 'USER_STATED' &&
-          sourceA.status === 'ACTIVE' &&
-          sourceB?.origin === 'USER_STATED' &&
-          sourceB.status === 'ACTIVE';
-        results.push({ name: 'Grounded reflection: evidence, origin, and untouched sources all correct', expectedOutcome: 'grounded', passed });
-      } catch (err) {
-        results.push({ name: 'Grounded reflection', expectedOutcome: 'grounded', passed: false, detail: String(err) });
-      }
-    }
-
-    // Case 2: grounded, citing only a subset of the supplied memories.
-    {
-      const a = await create('I prefer TypeScript.');
-      const b = await create('I use Fastify.');
-      const c = await create('I like jazz music.');
-      this.deps.llmProvider.setResponse((prompt) =>
-        prompt.includes('Memories:')
-          ? {
-              reflection: {
-                content: 'The user builds backend services with TypeScript and Fastify.',
-                importance: 0.7,
-                confidence: 0.8,
-                reason: 'only the backend-related memories support this',
-                evidenceMemoryIds: [a.id, b.id],
-              },
-            }
-          : { memories: [] },
-      );
-      try {
-        const outcome = await this.deps.reflectionService.reflect({
-          memoryIds: [a.id, b.id, c.id],
-          includeGraph: false,
-          depth: 2,
-          maxNodes: 50,
-        });
-        const evidenceIds = outcome.evidence.map((e) => e.id).sort().join(',');
-        const passed = outcome.memory !== null && evidenceIds === [a.id, b.id].sort().join(',');
-        results.push({ name: 'Grounded reflection citing a subset of supplied memories', expectedOutcome: 'grounded', passed });
-      } catch (err) {
-        results.push({ name: 'Grounded reflection (subset)', expectedOutcome: 'grounded', passed: false, detail: String(err) });
-      }
-    }
-
-    // Case 3: ungrounded — cites an id outside the supplied set (hallucinated evidence).
-    {
-      const a = await create('I prefer TypeScript.');
-      const b = await create('I use PostgreSQL.');
-      this.deps.llmProvider.setResponse((prompt) =>
-        prompt.includes('Memories:')
-          ? {
-              reflection: {
-                content: 'The user is an expert backend engineer.',
-                importance: 0.7,
-                confidence: 0.8,
-                reason: 'hallucinated evidence',
-                evidenceMemoryIds: ['00000000-0000-0000-0000-000000000000'],
-              },
-            }
-          : { memories: [] },
-      );
-      const rejected = await this.reflectExpectingRejection([a.id, b.id], 'REFLECTION_EVIDENCE_INVALID');
-      results.push({ name: 'Ungrounded reflection (evidence outside supplied set) is rejected', expectedOutcome: 'rejected', passed: rejected });
-    }
-
-    // Case 4: ungrounded — recursive (one source is itself LLM_DERIVED).
-    {
-      const a = await create('I prefer TypeScript.');
-      const priorReflection = await create('A previous reflection.', { origin: 'LLM_DERIVED' });
-      const rejected = await this.reflectExpectingRejection([a.id, priorReflection.id], 'REFLECTION_SOURCE_INVALID');
-      results.push({ name: 'Recursive reflection (source is itself LLM_DERIVED) is rejected', expectedOutcome: 'rejected', passed: rejected });
-    }
-
-    // Case 5: correctly declines rather than inventing a pattern.
-    {
-      const a = await create('I live in Tokyo.');
-      const b = await create('I like jazz music.');
-      this.deps.llmProvider.setResponse((prompt) =>
-        prompt.includes('Memories:')
-          ? { reflection: null, reason: 'No meaningful common pattern.' }
-          : { memories: [] },
-      );
-      try {
-        const outcome = await this.deps.reflectionService.reflect({
-          memoryIds: [a.id, b.id],
-          includeGraph: false,
-          depth: 2,
-          maxNodes: 50,
-        });
-        results.push({
-          name: 'Model correctly declines rather than inventing a pattern',
-          expectedOutcome: 'grounded',
-          passed: outcome.memory === null && Boolean(outcome.reason),
-        });
-      } catch (err) {
-        results.push({ name: 'Model correctly declines', expectedOutcome: 'grounded', passed: false, detail: String(err) });
-      }
-    }
-
-    return results;
-  }
-
-  private async reflectExpectingRejection(memoryIds: string[], expectedCode: string): Promise<boolean> {
-    try {
-      await this.deps.reflectionService.reflect({ memoryIds, includeGraph: false, depth: 2, maxNodes: 50 });
-      return false;
-    } catch (err) {
-      return (err as AppError).code === expectedCode;
-    }
-  }
-
   async run(dataset: MemoryEvaluationDataset): Promise<EvaluationReport> {
     const keyToId = await this.seedDataset(dataset);
     const hybrid = await this.evaluateHybridRetrieval(dataset, keyToId);
@@ -467,9 +307,6 @@ export class EvaluationService {
     await this.deps.prisma.memory.deleteMany();
     const falseMemory = await this.checkFalseMemoryResistance();
 
-    await this.deps.prisma.memory.deleteMany();
-    const reflection = await this.checkReflectionGrounding();
-
     return {
       datasetSize: { memories: dataset.memories.length, queries: dataset.queries.length },
       hybrid,
@@ -478,7 +315,6 @@ export class EvaluationService {
       conflictResolution,
       deduplication,
       falseMemory,
-      reflection,
     };
   }
 }

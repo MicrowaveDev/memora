@@ -1,5 +1,4 @@
 import type {
-  MemoryOrigin as PrismaMemoryOrigin,
   MemoryStatus as PrismaMemoryStatus,
   MemoryType as PrismaMemoryType,
 } from '../../../prisma-client.js';
@@ -38,9 +37,6 @@ export interface RankingCandidate {
   lastAccessedAt: Date | null;
   strength: number;
   status: PrismaMemoryStatus;
-  /** Phase 7: user-stated fact vs. LLM-derived reflection — see
-   * calculateFinalScore's modest origin penalty and README "Memory Origin". */
-  origin: PrismaMemoryOrigin;
   /** Raw pgvector cosine similarity, 0 if this candidate had no semantic match. */
   semanticSimilarity: number;
   /** ts_rank normalized (min-max) against the keyword result set, 0 if no keyword match. */
