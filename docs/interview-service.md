@@ -4,7 +4,7 @@ This mode exposes `POST /v1/interview/search` plus health checks. It does not ex
 
 ## Current acceptance boundary
 
-Code and deterministic tests are implemented. After an initial HTTP 429 and the owner's billing update, the real import succeeded: eight active question blocks (1–8), each with an embedding. No production relevance cutoff has been selected; real retrieval quality/latency are still unverified. Pika integration remains a later step.
+Code and deterministic tests are implemented. After an initial HTTP 429 and the owner's billing update, the real import succeeded: eight active question blocks (1–8), each with an embedding. A real-provider development run selected cutoff 0.306; a separate 20-request HTTP check passed all eight topic matches and twelve unrelated no-match cases, with p95 310 ms and maximum 336 ms. This small corpus check is not a universal accuracy or latency guarantee. Pika integration is being implemented separately.
 
 Search returns HTTP 503 `INTERVIEW_NOT_CONFIGURED` while the corpus or `INTERVIEW_MIN_SIMILARITY` is missing. Blank cutoff is unset, not zero. Do not copy a threshold from tests: fake embeddings do not predict real semantic similarities. Calibrate and verify with the actual embedding model before using this for an interview.
 
@@ -73,4 +73,4 @@ pnpm build
 pnpm lint
 ```
 
-Tests use invented Markdown and deterministic embeddings (plus intercepted fetch for transport tests), not real OpenAI/Groq calls. Before any Pika edits, real-provider acceptance still requires development/held-out paraphrases for eight themes, unrelated-query rejection, and 20 measured searches (proposed p95 <=500 ms, hard client budget 1,000 ms). These are targets, not measured promises.
+Tests use invented Markdown and deterministic embeddings (plus intercepted fetch for transport tests), not real OpenAI/Groq calls. The separate real-provider development/holdout check above passed the proposed local gate (p95 <=500 ms, one-second request budget). A later one-off lookup through Pika's actual client took 610 ms, illustrating tail/network variation; it stayed within the one-second budget. Recheck quality/cutoff and latency if the model or corpus changes.

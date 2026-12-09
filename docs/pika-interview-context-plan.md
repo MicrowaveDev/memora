@@ -1,6 +1,6 @@
 # Pika interview context through Memora
 
-Status: Memora code implemented; deterministic verification recorded below. Real-embedding acceptance deferred by the owner; no Pika integration or real-provider GO.
+Status: Memora implemented; initial real-provider import and small-corpus relevance/latency gate passed. Pika integration in progress in its own checkout.
 
 ## Contents
 
@@ -130,3 +130,11 @@ Final verification: full `pnpm test` **96/96 tests in 13 files**, `pnpm build`, 
 After the owner supplied the embedding key locally and reported ready, verified key presence without printing it. Prepared a separate persistent local PostgreSQL/pgvector database on loopback port 55438, applied all seven migrations, and configured the ignored local environment for interview mode. A real selected-block import failed at the provider step. A separate bounded text-only connectivity diagnostic returned HTTP 429 and no embedding; no recognized specific error code was captured, so insufficient balance versus rate/other usage limit is not established. Stopped provider attempts rather than retrying. Database count remains zero, no cutoff was set and the search API/Pika integration were not started. The existing deterministic verification is unaffected. Check the API account's billing/limits before resuming; do not report the real-model gate passed.
 
 The owner subsequently reported adding OpenAI balance and explicitly requested retrying the import. The importer exited 0; independent SQL count confirmed eight active rows, eight non-null embeddings and question-number bounds 1–8. No transcript/source text, vector or credential was printed or committed. This closes the real import prerequisite only: cutoff calibration, real search relevance/latency and Pika integration remain pending.
+
+## Real retrieval GO and Pika integration — 2026-12-09
+
+The owner instructed proceeding with retrieval validation and integration. Development evaluation used eight newly phrased topic queries and four unrelated queries, with no text/vector/provider payload printed or committed. Minimum expected-positive similarity was 0.387461; maximum negative similarity was 0.224261. Fixed cutoff 0.306 before evaluating the separate holdout.
+
+Held-out evaluation used the production HTTP route with real embeddings: all eight expected topic blocks appeared in top three and all twelve unrelated queries returned zero snippets (20/20 HTTP 200). Observed p95 310 ms, max 336 ms. The development run's initial cold call took 945 ms; a later actual-Pika-client lookup took 610 ms. These timings do not establish universal tail guarantees. This is a local eight-block gate, not a general benchmark or proof of arbitrary adjacent-topic no-match. No live Groq continuation/microphone acceptance is implied.
+
+Persisted cutoff only in the ignored environment; local Memora is running at loopback port 3000 against the prepared database. Pika now integrates against the exact configured endpoint in its own checkout, preserving direct Groq transport and no-retrieval behavior for an empty setting. Existing Pika has since gained reference-result/context-retry semantics: integration cancels pending retrieval on renewed speech and rechecks native readiness before a new Groq call, while preserving already-started model/reference behavior. Each existing context-revision retry may perform its own single lookup with the updated question; Groq hedges reuse one prepared prompt and never trigger another lookup. No Memora failure retry loop or native audio change is introduced.
