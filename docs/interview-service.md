@@ -4,7 +4,7 @@ This mode exposes `POST /v1/interview/search` plus health checks. It does not ex
 
 ## Current acceptance boundary
 
-Code and deterministic tests are implemented. The owner explicitly chose **no real embeddings calls yet**. No real material has been uploaded/imported, no production relevance cutoff has been selected, and real retrieval quality/latency are unverified. Pika integration remains a later step.
+Code and deterministic tests are implemented. Initial implementation used **no real embeddings calls**. The owner later supplied a key for setup: a real import was attempted but the provider rejected it; a text-only diagnostic returned HTTP 429. No embeddings were returned and the prepared database still has zero memories. No production relevance cutoff has been selected; real retrieval quality/latency are unverified. Pika integration remains a later step.
 
 Search returns HTTP 503 `INTERVIEW_NOT_CONFIGURED` while the corpus or `INTERVIEW_MIN_SIMILARITY` is missing. Blank cutoff is unset, not zero. Do not copy a threshold from tests: fake embeddings do not predict real semantic similarities. Calibrate and verify with the actual embedding model before using this for an interview.
 
