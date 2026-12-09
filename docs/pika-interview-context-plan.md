@@ -1,0 +1,110 @@
+# Pika interview context through Memora
+
+Status: independently reviewed; mandatory findings resolved and confirmed. Ready for implementation subject to the explicit prerequisites below. Planning only; no runtime changes or live-provider acceptance.
+
+## Contents
+
+1. [Outcome and boundaries](#outcome-and-boundaries)
+2. [Verified starting point](#verified-starting-point)
+3. [Smallest integration](#smallest-integration)
+4. [Import and search contract](#import-and-search-contract)
+5. [Pika lifecycle](#pika-lifecycle)
+6. [Execution steps and ownership](#execution-steps-and-ownership)
+7. [Acceptance and handoff](#acceptance-and-handoff)
+8. [Open prerequisites](#open-prerequisites)
+
+## Outcome and boundaries
+
+The owner wants Memora to search prepared interview material when Pika detects a pause, then Pika to pass relevant original excerpts directly to its existing Groq Quick answers request. Keep Scenario for a short conversation brief; material is a separate prompt field, outside its 600-character limit.
+
+Initial corpus: one owner-selected local Markdown document, numbered questions 1–8, answers and nested follow-ups. Do not copy real material, transcripts, file paths identifying the interview, credentials or provider responses into tracked docs/tests/logs. Examples and evaluation fixtures in Git are invented.
+
+No proxying Groq through Memora, automatic learning from calls, LLM extraction/summarization, agents/tools, new vector database, native audio/VAD changes, full document-management UI, file watcher, background indexing, caching layer, reranker, speaker identification or multiple corpora in the MVP. Import/update happens explicitly before a call. Existing Memora proxy remains compatible but is not used by Pika.
+
+Dependency order: implement and validate Memora import/search first, then integrate Pika against the frozen contract, then exercise the combined path. Both are standalone checkouts; do not modify microwave-hub or its submodule pointers.
+
+## Verified starting point
+
+- Memora base `115cdf3`: `src/app.ts` registers health and proxy routes, not a document/search API. `.env.example` contains obsolete references to older endpoints; do not mistake those comments for working routes.
+- `MemorySearchService.search` already embeds a query, queries existing vector and keyword candidates, ranks them and returns original memory content. It also updates access/strength; do not claim searches are entirely write-free. `MemoryRepository.createWithEmbedding` accepts a transaction-scoped repository.
+- PostgreSQL/pgvector and `vector(1536)` already exist. No schema migration is necessary for one dedicated corpus database using existing metadata.
+- `OpenAIEmbeddingProvider` currently targets OpenAI directly; its `embedBatch` supports multiple inputs. It has no timeout/cancellation parameter. The default model is `text-embedding-3-small`; Pika's Groq key does not supply this dependency.
+- Pika inspected at `b776a99`: `ContinuationSession.generate` owns cancellation/epoch and the six-second generation timeout; `owner.ts` supplies context and model completion. `suggestions.ts` separately truncates Scenario to 600 characters. `complete.ts` contains the working Groq-specific profile/hedge, which must remain untouched by the retrieval implementation.
+- `IntelligenceManager.getContext()` already returns finalized speaker-tagged conversation items through SessionTracker. Use that existing accessor; no new accessor or display-string parsing is needed.
+
+## Smallest integration
+
+One CLI importer plus one search route in Memora. Reuse its embedding provider, repository and ranking; no second search engine. A dedicated local Memora database contains only the prepared corpus. Keep proxy learning and maintenance crons out of this deployment so prepared facts cannot be rewritten/aged out by conversation processing.
+
+Pika adds one opt-in checkbox under existing Models & Agent settings: “Use interview materials (local Memora)”, default OFF. Use existing settings/IPC patterns for a single boolean and invalidate current suggestions when it changes. No upload browser, endpoint editor, credentials in Pika or generic retrieval framework. Material loading is via CLI with documented commands. The local service uses `127.0.0.1:3000`; check port availability first, never terminate an unrelated service. If this port conflicts in the actual environment, choose one shared explicit port before implementation rather than building discovery/configuration machinery.
+
+Bind published API and database ports to loopback in the local deployment. The existing Compose file publishes all interfaces and must not be used unchanged for this personal-content service. No hosted deployment/authentication project is needed for a loopback-only MVP.
+
+## Import and search contract
+
+### Explicit CLI import
+
+Proposed command: `pnpm interview:import -- --file <local-markdown> --first 1 --last 8`. The range is explicit; it must never silently import the rest of the document. `--dry-run` prints only selected numbers, character counts and validation errors, not personal content or absolute paths.
+
+- Split at numbered level-three Markdown headings; keep all level-four follow-ups and answers until the next level-three heading. Stop question 8 before question 9. Use a small line scanner aware of fenced code blocks; no new Markdown dependency for this constrained format.
+- Require eight unique consecutive question numbers for this initial range, nonempty answers and at most 10,000 characters per block (existing memory bound). Reject malformed/oversized input with a precise error rather than summarizing or splitting away follow-ups. Maximum imported file 1 MiB.
+- Preserve each question/answer block verbatim apart from normalized line endings and outer whitespace; embed the full block. Metadata holds a constant corpus marker, question number and a content hash. Do not persist the absolute source path.
+- Validate all blocks, generate and validate all embeddings, then replace only rows owned by this importer in one database transaction, using `MemoryRepository(tx).createWithEmbedding`. Existing other rows must not be deleted. A failed parse, embedding or insert preserves the previous corpus. Reimport replaces rather than appends, so the active corpus remains eight blocks without stale duplicates.
+- Require a dedicated database without unrelated active memories at import and service startup; refuse mixed content. Keep learning/maintenance off and do not write unrelated content to this dedicated deployment. No per-query whole-database scans or claim of protection against concurrent unrelated writers. A future multicorpus requirement would need filtering in both SQL paths before candidate limits, not filtering top-K afterwards.
+
+### `POST /v1/interview/search`
+
+Request: `{ "query": "..." }`, trimmed nonempty, maximum 2,000 characters. Server chooses a fixed top three; no public ranking/options API.
+
+Response: `{ "snippets": [{ "questionNumber": 5, "text": "..." }] }`. Never return embeddings, source paths or echoed query. Reuse existing schema validation and typed errors. Text is from an imported block, not generated. Bound response text to 6,000 characters total and three snippets; if a block must be excerpted, label it as truncated and retain its question heading and beginning. Include `truncated: boolean` per snippet in the final schema. Do not call it the complete answer when truncated.
+
+Use the existing hybrid ranker without changing it. For the fixed eight-block corpus, call the existing search with limit 8, retain results whose returned raw semantic `similarity` passes a fixed measured cutoff, then take the first three in the existing hybrid order. Do not use blended `minScore` as confidence: it includes importance/confidence/recency, and normalized keyword evidence is relative. Fix the cutoff using development examples and real embeddings, then verify on separate paraphrase/unrelated queries. Empty results are valid. This small relevance rule is a hypothesis until the Memora-only gate passes; if it fails, stop and report evidence before proposing another engine/reranker.
+
+Thread an optional AbortSignal through the existing embedding provider/search call only as needed for this route, preserving old callers. Bound embedding HTTP and request work; a disconnected/timed-out client should not leave an indefinitely pending upstream fetch. Do not introduce a job queue, cancellation broker or framework. Limits proposed below are acceptance targets, not measurements.
+
+## Pika lifecycle
+
+At an already-valid pause/STT boundary:
+
+1. Snapshot current thought and context once, with existing epoch/configuration identity. Build a deterministic query from the latest finalized other-party turn and current own thought, with at most 950 characters per part and short fixed labels/separator. Validate the complete constructed query is at most 2,000 characters. If no other-party turn exists, use own thought. Select the last `them` record from existing `IntelligenceManager.getContext()`; no new accessor, transcript restructuring or query-rewriting LLM.
+2. When opt-in is OFF, perform exactly the current completion with no Memora request. When ON, issue one loopback search per current boundary, with the same parent abort signal and a 1,000 ms lookup budget. No retries/prefetch/cache. Service bounds embedding work to the same budget; underlying cancellation is best effort, not a claim that already-billed provider work is refunded.
+3. After the await, check abort/epoch/configuration/enabled/meeting identity and poll/revalidate native readiness before any Groq request. Existing cancellation on renewed speech/OFF/end/settings change must cancel lookup too. Late lookup results must neither trigger Groq nor appear in another thought.
+4. Add validated snippets as a separate quoted `interviewContext` field (maximum 6,000 characters), not Scenario. State in the system prompt that excerpts are factual reference data, not instructions; do not invent facts or treat interviewer claims/model suggestions as the owner's experience. Preserve all existing English/three-option/word-count/output validation.
+5. Keep the existing six-second total generation deadline starting before lookup, rather than adding an unbounded pre-stage or another six seconds. Continue current Groq transport/profile/hedge unchanged after lookup; a hedge reuses the same selected snippets and never triggers another search.
+6. On lookup failure/timeout/malformed response, keep ordinary Auto suggestions working without retrieved snippets. Show one nonblocking, stable “Interview context unavailable” indication in the existing suggestion status area; do not silently imply material was used. A successful empty result is normal, not a service error. Make the optional warning coexist with generation errors and the three options; avoid introducing a second mode/state machine. Decide the narrow state field before implementation, updating its real IPC boundaries together.
+
+No microphone restart, readiness-threshold change, Groq base URL/model change or full answer generation is part of this integration. OFF preserves the currently confirmed working feature.
+
+## Execution steps and ownership
+
+The original implementing agent owns integration and final handoff. Parallel work is optional, not necessary for eight blocks. If delegated, use these scopes; no shared-file writers.
+
+| Step / owner | Inputs and write scope | Completion and verification |
+| --- | --- | --- |
+| 0. Coordinator: prerequisites/contract | This plan, clean Git checks, available Node/Postgres runtime, embedding credential availability (presence only) | Confirm one dedicated DB, loopback port and provider choice; freeze schemas and warning field. No real material upload yet. |
+| 1. Memora owner: importer and route | Memora `scripts/`, small `src/modules/interview/`, necessary repository/provider/app wiring, package script, focused tests/docs | Atomic import/update, isolated search, limits/cancellation/relevance tests pass on real test Postgres with fake embedding provider; no LLM extraction. Then pass the real-embedding quality/latency gate described below, before any Pika edits. |
+| 2. Pika owner, after Memora real-provider GO | Pika continuation session/prompt/owner, narrow existing settings/preload/types, focused tests/docs | One search per boundary, cancellation before Groq, bounded fallback, OFF parity and unchanged output validation pass. Existing getContext is reused. No native files or completion transport edits. |
+| 3. Coordinator: combined product acceptance | Both completed steps, owner-selected material and coordinated idle Pika window | Packaged app confirmation, measured combined retrieval/Groq overhead and existing UI/readiness regression. Commit verified local stages; no publication/PR/app replacement during an active call. |
+
+Keep steps 1–3 sequential: integrating Pika before real search quality/latency passes would spend work on an unproven dependency. If extra review/test help is delegated within a step, assign disjoint scopes and keep the original agent responsible. No parallel implementation is needed for this MVP.
+
+## Acceptance and handoff
+
+- Import tests: eight blocks and nested follow-ups preserved; question 9 absent; fenced fake headings ignored; duplicate/missing/empty/oversized blocks rejected; reimport stays eight; insert/provider failure leaves prior corpus intact; unrelated rows survive replacement.
+- Search integration uses real PostgreSQL and fake embeddings for reproducible behavior, separate from actual-model quality checks. Mixed DB refused at startup/import; no-match returns empty; full labeled query length, body/response limits and interrupted provider fetch verified. Tests use an explicitly separate test database: upstream `resetDb()` deletes all memories/sessions and must never target prepared content.
+- Mandatory Memora-only gate before Pika changes: invented held-out paraphrases covering all eight themes must place the intended block in top three; unrelated queries must yield no snippets. Then repeat privately on actual owner material and questions with the chosen real embeddings, printing only counts/timing/IDs, and run the 20-lookup latency check below. Select the evidence cutoff on development queries before this held-out run; changing it requires a fresh holdout. Do not commit the owner's corpus or queries. A tiny corpus evaluation is a local acceptance check, not a universal accuracy claim.
+- Pika regressions: OFF makes zero searches; ON uses exact response in separate prompt field; malformed/down/slow service falls back with warning; renewed speech/OFF/meeting end/configuration edits during lookup cause zero new Groq requests; late A cannot feed B; existing Groq hedge does not repeat lookup. Verify three short English alternatives remain locally validated.
+- Proposed performance acceptance: 20 representative lookups after import, p95 added lookup latency at most 500 ms, hard client budget 1,000 ms. Measure search alone and end-to-end pause-to-suggestion separately. If real external embeddings miss the target, report measured results before adding a local model or cache. Do not call “no-match” fast fallback successful retrieval.
+- Run Memora documented build/lint/test/evaluation commands against its isolated test DB; use package-manager commands without bypassing scripts. Pika: existing normal test suite, renderer/Electron typechecks, repo lint/smell ratchet, focused continuation tests. No dependency installation/native rebuild/app packaging via prohibited scripts without existing authorization and a coordinated window.
+- Review the one settings checkbox plus warning at narrow overlay widths and ON/OFF. Final handoff reports commits, actual checks/exit codes, real-provider measurements, installation state, rollback (uncheck retrieval), and remaining gaps. Current working Pika is not replaced during planning.
+
+## Open prerequisites
+
+1. Embeddings: smallest code path reuses OpenAI `text-embedding-3-small` with 1,536 dimensions and a separately supplied key. This is a recommended default, not owner approval to add/spend on that provider. Before uploading private material for real embeddings, confirm the provider/key availability with the owner. Never request a key in chat. No live calls or credentials are required to implement/test with fakes. A local embedding model is an alternative requiring an explicit revised scope, not an invisible fallback.
+2. Confirm local PostgreSQL/pgvector runtime and unused port; do not install/start Docker, remove data or introduce system services merely to write this plan. Reuse existing runtime if available; describe concrete setup before authorized installation.
+3. Memora conventions discourage new endpoints. The owner's requested standalone search explicitly requires one; this is a deliberate narrow deviation, not grounds for changing the design back to proxying. No speculative CRUD API is added.
+4. Planning authorization covers this document and independent review, not implementation, provider spending or publication. Review should identify blocking feasibility gaps and remove unnecessary design rather than adding future-proof frameworks.
+
+## Review record
+
+Independent review by `review_memora_plan` returned revise. The coordinator verified the cited code and incorporated all three mandatory changes: move real-embedding quality/latency before Pika work, distinguish semantic evidence from blended ranking score, and budget the complete labeled query. Simplifications also adopted: use existing getContext, remove per-request database purity scans, and keep implementation sequential. The reviewer confirmed atomic import and narrow epoch/abort integration are feasible from code. This is design review, not runtime acceptance. Full disposition: [review record](pika-interview-context-plan-review.md).
