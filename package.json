@@ -19,6 +19,7 @@
     "prisma:deploy": "prisma migrate deploy",
     "prisma:generate": "prisma generate",
     "memory:backfill": "tsx scripts/backfill-embeddings.ts",
+    "interview:import": "tsx scripts/import-interview.ts",
     "memory:lifecycle": "tsx scripts/lifecycle-maintenance.ts",
     "memory:consolidate": "tsx scripts/consolidation-maintenance.ts",
     "evaluate": "tsx src/evaluation/runner.ts",

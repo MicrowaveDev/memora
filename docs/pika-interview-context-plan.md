@@ -1,6 +1,6 @@
 # Pika interview context through Memora
 
-Status: independently reviewed; mandatory findings resolved and confirmed. Ready for implementation subject to the explicit prerequisites below. Planning only; no runtime changes or live-provider acceptance.
+Status: Memora code implemented; deterministic verification recorded below. Real-embedding acceptance deferred by the owner; no Pika integration or real-provider GO.
 
 ## Contents
 
@@ -105,10 +105,22 @@ Keep steps 1–3 sequential: integrating Pika before real search quality/latency
 1. Embeddings: smallest code path reuses OpenAI `text-embedding-3-small` with 1,536 dimensions and a separately supplied key. This is a recommended default, not owner approval to add/spend on that provider. Before uploading private material for real embeddings, confirm the provider/key availability with the owner. Never request a key in chat. No live calls or credentials are required to implement/test with fakes. A local embedding model is an alternative requiring an explicit revised scope, not an invisible fallback.
 2. Confirm local PostgreSQL/pgvector runtime and unused port; do not install/start Docker, remove data or introduce system services merely to write this plan. Reuse existing runtime if available; describe concrete setup before authorized installation.
 3. Memora conventions discourage new endpoints. The owner's requested standalone search explicitly requires one; this is a deliberate narrow deviation, not grounds for changing the design back to proxying. No speculative CRUD API is added.
-4. Planning authorization covers this document and independent review, not implementation, provider spending or publication. Review should identify blocking feasibility gaps and remove unnecessary design rather than adding future-proof frameworks.
+4. The owner subsequently authorized Memora implementation and explicitly chose code/tests only, without real embeddings. Pika changes, real-provider spending/material upload and publication are not part of this step.
 
 ## Review record
 
 Independent review by `review_memora_plan` returned revise. The coordinator verified the cited code and incorporated all three mandatory changes: move real-embedding quality/latency before Pika work, distinguish semantic evidence from blended ranking score, and budget the complete labeled query. Simplifications also adopted: use existing getContext, remove per-request database purity scans, and keep implementation sequential. The reviewer confirmed atomic import and narrow epoch/abort integration are feasible from code. This is design review, not runtime acceptance. Full disposition: [review record](pika-interview-context-plan-review.md).
 
 After independent review, the owner requested an endpoint field instead of a checkbox. The plan now uses one saved URL with empty = disabled, exact request URL, boundary validation and existing configuration cancellation. This narrow revision was checked by the coordinator; it is not represented as a new independent-review verdict.
+
+## Memora implementation — 2026-12-09
+
+Owner authorized the Memora portion and selected code/tests without real embeddings. Implemented the constrained Markdown importer, transactional replacement through the existing repository, one bounded search endpoint, optional AbortSignal plumbing, and dedicated interview mode that exposes no learning proxy. Existing proxy mode stays the default. The separate mode is necessary to enforce the planned dedicated corpus/startup check without breaking existing proxy use. No new dependencies, vector index, interview table, native/Pika change or automatic ingestion pipeline was added.
+
+The relevance cutoff is an optional `INTERVIEW_MIN_SIMILARITY` setting with **no default**. Until it is calibrated/configured and material is imported, HTTP 503 reports the missing prerequisite rather than presenting a test-derived cutoff as real acceptance. `INTERVIEW_MODE=true` selects the dedicated route/startup policy; normal proxy mode and its tests remain available. Full usage/limitations are in [interview-service.md](interview-service.md).
+
+Pristine upstream migrations were missing `chat_sessions`, although its existing Prisma model and reset/evaluation/proxy code require it. Initial integration tests exposed this before feature assertions ran. Added one additive migration for that existing model; no old columns/enums were removed. The older unused provenance schema drift is intentionally not cleaned up. This is the only migration beyond the original no-new-interview-schema design.
+
+Dependencies installed with frozen pnpm lockfile (unchanged); Prisma client generated. Verification uses a new disposable local PostgreSQL 17/pgvector cluster on loopback port 55439, not Docker or existing application databases. No services were installed and no existing database was reset. Test/evaluation data is invented. Final checks/results are recorded after completion; no real embedding, Groq or microphone call, owner-material upload, Pika build or app replacement occurred.
+
+Final verification: full `pnpm test` **96/96 tests in 13 files**, `pnpm build`, `pnpm lint`, and the scoped strict TypeScript check covering the CLI/new tests all exited 0. `pnpm evaluate` exited 0 with all existing quality checks passing (hybrid Recall@5 0.92 on its fixed fake-embedding dataset; this is not interview/real-model quality). Schema generation/deploy and authored whitespace checks also passed. Real localhost HTTP disconnect cancellation, provider-signal propagation, atomic rollback after a later failed insert, CLI dry-run with no key/DB, no-match, response bounds and static error redaction have explicit tests. The disposable Postgres server was stopped after verification. No Docker deployment or real provider was exercised. The source stage is complete within the owner's code/tests scope; the real-embedding gate remains deferred and Pika integration must not proceed as if it passed.

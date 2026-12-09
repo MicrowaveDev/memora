@@ -9,6 +9,24 @@ export class AppError extends Error {
   }
 }
 
+export class InterviewCorpusError extends AppError {
+  constructor() {
+    super(503, 'INTERVIEW_CORPUS_INVALID', 'Use a dedicated database with eight imported interview blocks and the same embedding model.');
+  }
+}
+
+export class InterviewNotConfiguredError extends AppError {
+  constructor() {
+    super(503, 'INTERVIEW_NOT_CONFIGURED', 'Import material and calibrate INTERVIEW_MIN_SIMILARITY before using search.');
+  }
+}
+
+export class InterviewTimeoutError extends AppError {
+  constructor() {
+    super(504, 'INTERVIEW_SEARCH_TIMEOUT', 'Interview search exceeded its time budget.');
+  }
+}
+
 export class NotFoundError extends AppError {
   constructor(code: string, message: string) {
     super(404, code, message);

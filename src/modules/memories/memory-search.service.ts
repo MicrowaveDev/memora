@@ -38,11 +38,13 @@ export class MemorySearchService {
     private readonly lifecycleService: LifecycleService,
   ) {}
 
-  async search(input: SearchMemoriesInput): Promise<SearchMemoriesResult> {
+  async search(input: SearchMemoriesInput, signal?: AbortSignal): Promise<SearchMemoriesResult> {
+    signal?.throwIfAborted();
     let embedding: number[];
     try {
-      embedding = await this.embeddingProvider.embed(input.query);
+      embedding = await this.embeddingProvider.embed(input.query, signal);
     } catch {
+      signal?.throwIfAborted();
       throw new EmbeddingGenerationError();
     }
     assertValidEmbedding(embedding, this.embeddingDimensions);
@@ -61,6 +63,7 @@ export class MemorySearchService {
       throw new VectorSearchError();
     });
 
+    signal?.throwIfAborted();
     const candidates = mergeCandidates(semanticRows, keywordRows);
     const ranked = rankMemories(candidates, this.rankingWeights, this.recencyDecayDays);
 

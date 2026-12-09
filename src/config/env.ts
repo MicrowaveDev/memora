@@ -6,7 +6,7 @@ const envSchema = z
   .object({
     DATABASE_URL: z.string().min(1, 'DATABASE_URL is required'),
     PORT: z.coerce.number().int().positive().default(3000),
-    HOST: z.string().default('0.0.0.0'),
+    HOST: z.string().optional(),
     NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
     LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace']).default('info'),
     LLM_API_KEY: z.string().optional(),
@@ -14,6 +14,11 @@ const envSchema = z
     EMBEDDING_API_KEY: z.string().optional(),
     EMBEDDING_MODEL: z.string().default('text-embedding-3-small'),
     EMBEDDING_DIMENSIONS: z.coerce.number().int().positive().default(1536),
+    // Dedicated prepared-material service; never learns from live conversations.
+    INTERVIEW_MODE: z.enum(['true', 'false']).default('false').transform((v) => v === 'true'),
+    // No production default: calibrate with real embeddings before enabling search.
+    INTERVIEW_MIN_SIMILARITY: z.preprocess((v) => typeof v === 'string' && !v.trim() ? undefined : v,
+      z.coerce.number().min(0).max(1).optional()),
     MEMORY_SEMANTIC_WEIGHT: z.coerce.number().min(0).default(0.4),
     MEMORY_KEYWORD_WEIGHT: z.coerce.number().min(0).default(0.2),
     MEMORY_IMPORTANCE_WEIGHT: z.coerce.number().min(0).default(0.15),
@@ -54,6 +59,10 @@ const envSchema = z
     MEMORY_CONSOLIDATION_SCAN_LIMIT: z.coerce.number().int().min(1).max(5000).default(500),
   })
   .superRefine((data, ctx) => {
+    if (data.INTERVIEW_MODE && data.EMBEDDING_DIMENSIONS !== 1536) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['EMBEDDING_DIMENSIONS'],
+        message: 'Interview mode requires the existing 1536-dimensional database schema.' });
+    }
     const sum =
       data.MEMORY_SEMANTIC_WEIGHT +
       data.MEMORY_KEYWORD_WEIGHT +

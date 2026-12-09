@@ -12,11 +12,12 @@ you'll hit while reading or extending the code.
 | [request-lifecycle.md](request-lifecycle.md) | What actually happens, file by file, when a chat completion comes in |
 | [conventions.md](conventions.md) | The pattern the modules follow, how errors are modeled, and how to extend the engine |
 | [testing.md](testing.md) | How tests are structured, what runs without a database, and how the fake LLM/embedding providers work |
+| [interview-service.md](interview-service.md) | Dedicated prepared-material import/search mode, API contract, setup and unverified real-embedding gate |
 | [glossary.md](glossary.md) | A quick-reference table for terms that look similar but aren't (`importance` vs `confidence` vs `strength`, `archived` vs `superseded`, etc.) |
 
 ## The one-sentence mental model
 
-Memora has exactly **one HTTP surface** — the OpenAI-compatible proxy (`src/modules/proxy/`)
+Normal Memora mode has one application HTTP surface — the OpenAI-compatible proxy (`src/modules/proxy/`)
 — and the other modules under `src/modules/` are the memory engine it composes **in
 process**, never over HTTP. The proxy recalls, injects, forwards, and saves; underneath it,
 each engine module is a small stack of the same few building blocks: a **service** (business
@@ -25,6 +26,10 @@ something external — a **provider** (a swappable, narrow interface to an LLM o
 model). If you understand one engine module (`conflicts/` is a good, self-contained example
 — see [architecture.md](architecture.md#a-worked-example-conflicts)), you understand the
 shape of all of them.
+
+The local fork also supports an explicitly selected `INTERVIEW_MODE=true`: one search endpoint
+for imported prepared material replaces the proxy, reusing the existing search/embedding/repository
+code. See [interview-service.md](interview-service.md). It never learns from live calls.
 
 ## If you're about to add something
 
