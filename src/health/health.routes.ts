@@ -2,7 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 
-export default async function healthRoutes(app: FastifyInstance) {
+export default async function healthRoutes(app: FastifyInstance, options: { privateDiagnostics?: boolean } = {}) {
   const server = app.withTypeProvider<ZodTypeProvider>();
 
   server.get('/health', {
@@ -24,7 +24,8 @@ export default async function healthRoutes(app: FastifyInstance) {
         await app.prisma.$queryRaw`SELECT 1`;
         return { status: 'ok' as const, database: 'connected' as const };
       } catch (err) {
-        app.log.error({ err }, 'database health check failed');
+        if (options.privateDiagnostics) app.log.error('database health check failed');
+        else app.log.error({ err }, 'database health check failed');
         return reply.code(503).send({ status: 'error' as const, database: 'disconnected' as const });
       }
     },

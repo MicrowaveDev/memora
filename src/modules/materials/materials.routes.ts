@@ -7,6 +7,7 @@ import { MemorySearchService } from '../memories/memory-search.service.js';
 import { LifecycleService } from '../memories/lifecycle/lifecycle.service.js';
 import type { MemoryRankingWeights } from '../memories/ranking/ranking.types.js';
 import type { LifecycleConfig } from '../memories/lifecycle/lifecycle.types.js';
+import libraryRoutes from './library.routes.js';
 import { materialsAuth } from './materials.auth.js';
 import { MaterialsRepository } from './materials.repository.js';
 import { MaterialsService } from './materials.service.js';
@@ -81,6 +82,7 @@ const materialsRoutes: FastifyPluginAsync<Options> = async (app, opts) => {
   app.addHook('onSend', async (_request, reply) => {
     reply.header('Cache-Control', 'no-store');
   });
+  await app.register(libraryRoutes, { env });
   const manage = {
     onRequest: async (request: { headers: { authorization?: string } }) =>
       auth.require(request.headers.authorization, 'management'),

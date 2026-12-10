@@ -1,6 +1,6 @@
 # Memora materials library: agent CLI and read-only website
 
-Status: independently reviewed twice; mandatory findings resolved and confirmed. Ready for implementation subject to the explicit deployment prerequisites. Planning only; no code, schema, credential or deployment changes.
+Status: independently reviewed twice; mandatory findings resolved and confirmed. Ready for implementation subject to the explicit deployment prerequisites. The status above records the design review. Track implementation, checks and prerequisites in [materials-library-progress.md](materials-library-progress.md).
 
 ## Contents
 

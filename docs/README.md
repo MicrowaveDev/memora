@@ -13,6 +13,7 @@ you'll hit while reading or extending the code.
 | [conventions.md](conventions.md) | The pattern the modules follow, how errors are modeled, and how to extend the engine |
 | [testing.md](testing.md) | How tests are structured, what runs without a database, and how the fake LLM/embedding providers work |
 | [interview-service.md](interview-service.md) | Dedicated prepared-material import/search mode, API contract, setup and unverified real-embedding gate |
+| [materials-library.md](materials-library.md) | Dedicated materials service, its CLI and read-only site |
 | [glossary.md](glossary.md) | A quick-reference table for terms that look similar but aren't (`importance` vs `confidence` vs `strength`, `archived` vs `superseded`, etc.) |
 
 ## The one-sentence mental model

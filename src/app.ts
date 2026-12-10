@@ -16,7 +16,6 @@ import { OpenAIEmbeddingProvider } from './modules/embeddings/openai-embedding.p
 import type { EmbeddingProvider } from './modules/embeddings/embedding.provider.js';
 import { rankingWeightsFromEnv } from './modules/memories/ranking/ranking.config.js';
 import { lifecycleConfigFromEnv } from './modules/memories/lifecycle/lifecycle.config.js';
-import materialsRoutes from './modules/materials/materials.routes.js';
 import interviewRoutes from './modules/interview/interview.routes.js';
 
 export interface BuildAppDeps {
@@ -91,9 +90,10 @@ export async function buildApp(env: Env, deps: BuildAppDeps = {}) {
   const rankingWeights = rankingWeightsFromEnv(env);
   const lifecycleConfig = lifecycleConfigFromEnv(env);
 
-  await app.register(healthRoutes);
+  await app.register(healthRoutes, { privateDiagnostics: env.INTERVIEW_MODE || env.MATERIALS_MODE });
   if (env.MATERIALS_MODE) {
     try {
+      const { default: materialsRoutes } = await import('./modules/materials/materials.routes.js');
       await app.register(materialsRoutes, { env, embeddingProvider, rankingWeights, lifecycleConfig });
     } catch (error) {
       await app.close();

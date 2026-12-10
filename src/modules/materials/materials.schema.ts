@@ -23,15 +23,19 @@ const text = (max: number) =>
 export const keyword = text(60)
   .transform((value) => value.toLowerCase())
   .pipe(z.string().max(60));
+const boundedArray = <T extends z.ZodTypeAny>(entry: T, max: number) =>
+  z
+    .custom<unknown[]>((value) => Array.isArray(value) && value.length <= max, {
+      message: `Expected at most ${max} items`,
+    })
+    .pipe(z.array(entry));
+
 const block = z
   .object({
     key: materialKey,
     title: text(300),
     body: text(10000),
-    keywords: z
-      .array(keyword)
-      .max(20)
-      .transform((values) => [...new Set(values)]),
+    keywords: boundedArray(keyword, 20).transform((values) => [...new Set(values)]),
   })
   .strict();
 
@@ -40,10 +44,8 @@ export const materialDocument = z
     key: materialKey,
     title: text(300),
     type: materialType,
-    blocks: z
-      .array(block)
-      .min(1)
-      .max(100)
+    blocks: boundedArray(block, 100)
+      .refine((blocks) => blocks.length > 0, 'Expected at least one block')
       .refine(
         (blocks) => new Set(blocks.map(({ key }) => key)).size === blocks.length,
         'Duplicate block key',
@@ -59,3 +61,19 @@ export const deleteMaterial = z.object({ expectedRevision: revision.min(1) }).st
 export const materialsQuery = z.object({ query: text(2000) }).strict();
 export type MaterialDocument = z.infer<typeof materialDocument>;
 export type MaterialBlock = z.infer<typeof block>;
+
+export const libraryQuery = z
+  .object({
+    type: z.enum(['all', ...materialType.options]).default('all'),
+    keyword: keyword.optional(),
+    untagged: z.literal('true').optional(),
+    page: z
+      .string()
+      .regex(/^[1-9]\d{0,6}$/)
+      .default('1')
+      .transform(Number),
+  })
+  .strict()
+  .refine(({ keyword, untagged }) => !keyword || !untagged, 'Choose one topic filter');
+
+export type LibraryQuery = z.infer<typeof libraryQuery>;
