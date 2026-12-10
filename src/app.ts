@@ -16,6 +16,7 @@ import { OpenAIEmbeddingProvider } from './modules/embeddings/openai-embedding.p
 import type { EmbeddingProvider } from './modules/embeddings/embedding.provider.js';
 import { rankingWeightsFromEnv } from './modules/memories/ranking/ranking.config.js';
 import { lifecycleConfigFromEnv } from './modules/memories/lifecycle/lifecycle.config.js';
+import materialsRoutes from './modules/materials/materials.routes.js';
 import interviewRoutes from './modules/interview/interview.routes.js';
 
 export interface BuildAppDeps {
@@ -26,7 +27,7 @@ export interface BuildAppDeps {
 export async function buildApp(env: Env, deps: BuildAppDeps = {}) {
   const app = Fastify({
     logger: { level: env.LOG_LEVEL },
-    logController: new LogController({ disableRequestLogging: env.INTERVIEW_MODE }),
+    logController: new LogController({ disableRequestLogging: env.INTERVIEW_MODE || env.MATERIALS_MODE }),
   });
 
   app.setValidatorCompiler(validatorCompiler);
@@ -35,7 +36,7 @@ export async function buildApp(env: Env, deps: BuildAppDeps = {}) {
   await app.register(prismaPlugin, { databaseUrl: env.DATABASE_URL });
 
   app.setErrorHandler((err, req, reply) => {
-    if (env.INTERVIEW_MODE) {
+    if (env.INTERVIEW_MODE || env.MATERIALS_MODE) {
       // Prepared content and provider/SQL diagnostics must never enter HTTP logs.
       const statusCode = err && typeof err === 'object' && 'statusCode' in err ? err.statusCode : undefined;
       const code = err instanceof AppError ? err.code
@@ -44,7 +45,7 @@ export async function buildApp(env: Env, deps: BuildAppDeps = {}) {
       const status = err instanceof AppError ? err.statusCode
         : code === 'VALIDATION_ERROR' ? 400 : code === 'PAYLOAD_TOO_LARGE' ? 413 : 500;
       return reply.code(status).send({ error: { code, message: err instanceof AppError
-        ? err.message : 'Interview request could not be completed.' } });
+        ? err.message : (env.MATERIALS_MODE ? 'Materials request could not be completed.' : 'Interview request could not be completed.') } });
     }
     if (hasZodFastifySchemaValidationErrors(err)) {
       req.log.warn({ validation: err.validation }, 'validation failed');
@@ -85,12 +86,21 @@ export async function buildApp(env: Env, deps: BuildAppDeps = {}) {
     deps.llmProvider ?? new OpenAIProvider({ apiKey: env.LLM_API_KEY, model: env.LLM_MODEL });
   const embeddingProvider =
     deps.embeddingProvider ??
-    new OpenAIEmbeddingProvider({ apiKey: env.EMBEDDING_API_KEY, model: env.EMBEDDING_MODEL });
+    new OpenAIEmbeddingProvider({ apiKey: env.EMBEDDING_API_KEY, model: env.EMBEDDING_MODEL, verifyModel: env.MATERIALS_MODE });
   const embeddingDimensions = env.EMBEDDING_DIMENSIONS;
   const rankingWeights = rankingWeightsFromEnv(env);
   const lifecycleConfig = lifecycleConfigFromEnv(env);
 
   await app.register(healthRoutes);
+  if (env.MATERIALS_MODE) {
+    try {
+      await app.register(materialsRoutes, { env, embeddingProvider, rankingWeights, lifecycleConfig });
+    } catch (error) {
+      await app.close();
+      throw error;
+    }
+    return app;
+  }
   if (env.INTERVIEW_MODE) {
     try {
       await app.register(interviewRoutes, { prefix: '/v1', embeddingProvider,

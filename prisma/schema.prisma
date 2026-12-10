@@ -88,3 +88,18 @@ model ChatSession {
 
   @@map("chat_sessions")
 }
+
+model MaterialDocument {
+  id               String   @id @default(uuid()) @db.Uuid
+  key              String   @unique
+  title            String
+  type             String
+  revision         Int
+  payloadHash      String   @map("payload_hash")
+  indexFingerprint String   @map("index_fingerprint")
+  payload          Json
+  createdAt        DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt        DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@map("material_documents")
+}

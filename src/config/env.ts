@@ -19,6 +19,11 @@ const envSchema = z
     // No production default: calibrate with real embeddings before enabling search.
     INTERVIEW_MIN_SIMILARITY: z.preprocess((v) => typeof v === 'string' && !v.trim() ? undefined : v,
       z.coerce.number().min(0).max(1).optional()),
+    MATERIALS_MODE: z.enum(['true', 'false']).default('false').transform((v) => v === 'true'),
+    MATERIALS_MANAGEMENT_TOKEN: z.string().optional(),
+    MATERIALS_SEARCH_TOKEN: z.string().optional(),
+    MATERIALS_MIN_SIMILARITY: z.preprocess((v) => typeof v === 'string' && !v.trim() ? undefined : v,
+      z.coerce.number().min(0).max(1).optional()),
     MEMORY_SEMANTIC_WEIGHT: z.coerce.number().min(0).default(0.4),
     MEMORY_KEYWORD_WEIGHT: z.coerce.number().min(0).default(0.2),
     MEMORY_IMPORTANCE_WEIGHT: z.coerce.number().min(0).default(0.15),

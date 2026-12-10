@@ -33,6 +33,16 @@ export interface ListMemoriesFilter {
   offset: number;
 }
 
+export interface CandidateScope {
+  corpus: string;
+  indexFingerprint: string;
+}
+
+function candidateScopeFilter(scope?: CandidateScope) {
+  return scope ? Prisma.sql`AND metadata->>'corpus' = ${scope.corpus}
+    AND metadata->>'indexFingerprint' = ${scope.indexFingerprint}` : Prisma.empty;
+}
+
 export interface SimilarMemoriesOptions {
   limit: number;
   minSimilarity?: number;
@@ -173,7 +183,7 @@ export class MemoryRepository {
    * unlike the plain list endpoint, there's no override to include them here. */
   async findSimilarMemories(
     embedding: number[],
-    options: SimilarMemoriesOptions,
+    options: SimilarMemoriesOptions & { scope?: CandidateScope },
   ): Promise<MemorySearchRow[]> {
     const vectorLiteral = toVectorLiteral(embedding);
     const memoryTypeFilter = options.memoryType
@@ -191,9 +201,22 @@ export class MemoryRepository {
       AND status = 'ACTIVE'
       ${memoryTypeFilter}
       ${similarityFilter}
+      ${candidateScopeFilter(options.scope)}
       ORDER BY embedding <=> ${vectorLiteral}::vector
       LIMIT ${options.limit}
     `;
+  }
+
+  async findScopedCandidates(query: string, embedding: number[], options: SimilarMemoriesOptions,
+    scope: CandidateScope): Promise<[MemorySearchRow[], KeywordCandidateRow[]]> {
+    // Both candidate lists must see the same committed revision of each document.
+    if (!('$transaction' in this.prisma)) throw new Error('Scoped search requires a Prisma client.');
+    return this.prisma.$transaction(async (tx) => {
+      const repo = new MemoryRepository(tx);
+      const semantic = await repo.findSimilarMemories(embedding, { ...options, scope });
+      const lexical = await repo.findKeywordCandidates(query, { ...options, scope });
+      return [semantic, lexical];
+    }, { isolationLevel: 'RepeatableRead' });
   }
 
   /** Near-duplicates of an existing ACTIVE memory, by embedding similarity.
@@ -231,7 +254,7 @@ export class MemoryRepository {
    * Archived memories are always excluded (see findSimilarMemories). */
   async findKeywordCandidates(
     query: string,
-    options: { limit: number; memoryType?: MemoryType },
+    options: { limit: number; memoryType?: MemoryType; scope?: CandidateScope },
   ): Promise<KeywordCandidateRow[]> {
     const memoryTypeFilter = options.memoryType
       ? Prisma.sql`AND memory_type = ${toDbMemoryType(options.memoryType)}::"MemoryType"`
@@ -244,6 +267,7 @@ export class MemoryRepository {
       WHERE to_tsvector('english', content) @@ plainto_tsquery('english', ${query})
       AND status = 'ACTIVE'
       ${memoryTypeFilter}
+      ${candidateScopeFilter(options.scope)}
       ORDER BY "keywordScore" DESC
       LIMIT ${options.limit}
     `;

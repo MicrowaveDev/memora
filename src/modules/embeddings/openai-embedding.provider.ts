@@ -3,6 +3,7 @@ import type { EmbeddingProvider } from './embedding.provider.js';
 export interface OpenAIEmbeddingProviderConfig {
   apiKey: string | undefined;
   model: string;
+  verifyModel?: boolean;
 }
 
 const EMBEDDINGS_URL = 'https://api.openai.com/v1/embeddings';
@@ -37,8 +38,12 @@ export class OpenAIEmbeddingProvider implements EmbeddingProvider {
     }
 
     const body = (await response.json()) as {
+      model?: string;
       data?: Array<{ embedding: number[]; index: number }>;
     };
+    if (this.config.verifyModel && body.model !== this.config.model) {
+      throw new Error('Embedding response model mismatch');
+    }
     if (!Array.isArray(body.data) || body.data.length !== texts.length
       || body.data.some((item, index, data) => !Number.isInteger(item.index) || item.index < 0
         || item.index >= texts.length || data.findIndex((other) => other.index === item.index) !== index)) {
