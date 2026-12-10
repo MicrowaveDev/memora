@@ -1,0 +1,49 @@
+services:
+  postgres:
+    image: pgvector/pgvector:pg17
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: memora_materials
+      POSTGRES_USER: memora
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?generate a deployment database password}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "memora", "-d", "memora_materials"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  memora:
+    build: .
+    image: memora-materials:${MEMORA_REVISION:-local}
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql://memora:${POSTGRES_PASSWORD}@postgres:5432/memora_materials
+      HOST: 0.0.0.0
+      PORT: 3000
+      NODE_ENV: ${MEMORA_NODE_ENV:-production}
+      MATERIALS_MODE: "true"
+      INTERVIEW_MODE: "false"
+      MATERIALS_ORIGIN: ${MATERIALS_ORIGIN:?configure the reader origin}
+      MATERIALS_MANAGEMENT_TOKEN: ${MATERIALS_MANAGEMENT_TOKEN:?generate a management token}
+      MATERIALS_SEARCH_TOKEN: ${MATERIALS_SEARCH_TOKEN:?generate a separate search token}
+      MATERIALS_VIEWER_PASSWORD: ${MATERIALS_VIEWER_PASSWORD:?generate a reader password}
+      MATERIALS_SESSION_SECRET: ${MATERIALS_SESSION_SECRET:?generate a 32-byte hex session key}
+      MATERIALS_MIN_SIMILARITY: ${MATERIALS_MIN_SIMILARITY:-}
+      EMBEDDING_API_KEY: ${EMBEDDING_API_KEY:-}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-text-embedding-3-small}
+    ports:
+      - "127.0.0.1:${MEMORA_HOST_PORT:-3318}:3000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/health/db').then(res => { if (!res.ok) process.exit(1) }).catch(() => process.exit(1))"]
+      interval: 10s
+      timeout: 4s
+      start_period: 30s
+      retries: 6
+
+volumes:
+  postgres_data:

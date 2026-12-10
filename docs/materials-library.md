@@ -35,3 +35,13 @@ node dist/cli.js --env-file .env.materials-cli search "How did you handle the ou
 Save the `document` value from `get` before editing and pass the returned `revision` to `put` or `remove`. For an unknown outcome after a lost reply, read the current revision or retry the same canonical payload. A conflicting revision needs a fresh read and an explicit edit. Each block has its own keyword list. Create a project with `type: "project"` or Q&A with `type: "questions_answers"`.
 
 See the [implementation plan](materials-library-plan.md) for API contracts and the [progress log](materials-library-progress.md) for completed checks and release prerequisites.
+
+## Container deployment
+
+`compose.materials.yml` starts Memora and a dedicated PostgreSQL 17/pgvector instance. PostgreSQL is reachable only inside the Compose network. The Memora port binds to loopback. Run this stack with its own Compose project and a private environment file. For the database password use a random hex value so that no URL encoding is needed.
+
+```sh
+docker compose -p memora-materials --env-file PRIVATE_ENV -f compose.materials.yml up -d --build
+```
+
+Set the token and viewer variables above, plus `POSTGRES_PASSWORD`. For an SSH-tunnel-only stage, set `MEMORA_NODE_ENV=development` and `MATERIALS_ORIGIN=http://127.0.0.1:3318`. Once an HTTPS origin is available, use `MEMORA_NODE_ENV=production` and proxy TLS traffic to the loopback port. Avoid logging queries, Authorization, cookies and request bodies at the proxy. Leave `EMBEDDING_API_KEY` and `MATERIALS_MIN_SIMILARITY` empty until paid import and calibration are approved.
