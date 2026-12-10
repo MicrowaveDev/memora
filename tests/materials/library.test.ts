@@ -190,9 +190,61 @@ describe('materials reader', () => {
       { keyword: 'tools', count: 1 },
     ]);
     expect(onlyProjects.untaggedCount).toBe(1);
+    const combined = (
+      await get('/api/library?keywords=tools&keywords=design&untagged=true', cookie)
+    ).json();
+    expect(combined.total).toBe(54);
+    expect(combined.items).toHaveLength(50);
+    expect(combined.items.slice(0, 3).map((item: { blockKey: string }) => item.blockKey)).toEqual([
+      'blueprint',
+      'notes',
+      'summary',
+    ]);
+    const overlap = (
+      await get('/api/library?keywords=tools&keywords=recovery&keywords=Tools', cookie)
+    ).json();
+    expect(overlap.total).toBe(51);
+    const reader = await get('/?keywords=tools&keywords=design&untagged=true', cookie);
+    expect(reader.body).toContain('type="checkbox" name="keywords" value="tools" checked');
+    expect(reader.body).toContain('type="checkbox" name="keywords" value="design" checked');
+    expect(reader.body).toContain('type="checkbox" name="untagged" value="true" checked');
+    expect(reader.body).toContain(
+      'href="/?keywords=tools&amp;keywords=design&amp;untagged=true&amp;page=2"',
+    );
+    expect(reader.body).not.toContain('<h1>All materials</h1>');
+    expect(reader.body).not.toContain('aria-label="Document type"');
     for (const query of ['page=0', 'keyword=tools&untagged=true', 'type=other', 'keyword=']) {
       expect((await get(`/api/library?${query}`, cookie)).statusCode).toBe(400);
     }
+  });
+
+  it('renders English follow-ups as secondary material and preserves the source', async () => {
+    const cookie = await signIn();
+    const body = [
+      'The main response goes here.',
+      '**Follow-up:** An additional English paragraph.',
+      '#### What did you learn?',
+      'The separate follow-up answer.',
+    ].join('\n\n');
+    expect(
+      (
+        await put('draft', 'questions_answers', [
+          block('draft', [], 'What happened?', body),
+          block('ru-answer', [], 'Как это устроено?', 'Ответ на русском языке должен остаться.'),
+        ])
+      ).statusCode,
+    ).toBe(200);
+
+    const response = await get('/', cookie);
+    expect(response.body).toContain('<p>The main response goes here.</p>');
+    expect(response.body).toContain(
+      '<div class="answer-supplement"><p><strong>Follow-up:</strong>',
+    );
+    expect(response.body).toContain('<h4>What did you learn?</h4>');
+    expect(response.body).toContain('The separate follow-up answer.');
+    expect(response.body).toContain('Ответ на русском языке должен остаться.');
+    const api = await get('/api/library', cookie);
+    expect(api.json().items[0].body).toBe(body);
   });
 
   it('escapes metadata, strips active markup/image loading and preserves selections through read errors', async () => {

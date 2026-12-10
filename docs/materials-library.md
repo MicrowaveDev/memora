@@ -1,6 +1,6 @@
 # Materials library
 
-Memora has a dedicated materials mode for a single owner library. The CLI manages source documents. The website signs readers in and filters committed blocks by document type and keyword. A separate bearer token is available for retrieval clients.
+Memora has a dedicated materials mode for a single owner library. The CLI manages source documents. The website signs readers in and filters committed blocks by keyword. Select checkboxes and apply the filters to show blocks matching any selection. A separate bearer token is available for retrieval clients.
 
 ## Isolated local instance
 

@@ -66,6 +66,10 @@ export const libraryQuery = z
   .object({
     type: z.enum(['all', ...materialType.options]).default('all'),
     keyword: keyword.optional(),
+    keywords: z
+      .union([keyword, boundedArray(keyword, 100)])
+      .transform((values) => [...new Set(Array.isArray(values) ? values : [values])])
+      .optional(),
     untagged: z.literal('true').optional(),
     page: z
       .string()
@@ -74,6 +78,9 @@ export const libraryQuery = z
       .transform(Number),
   })
   .strict()
-  .refine(({ keyword, untagged }) => !keyword || !untagged, 'Choose one topic filter');
+  .refine(
+    ({ keyword, keywords, untagged }) => !keyword || (!keywords && !untagged),
+    'Use either the legacy keyword or the topic selection',
+  );
 
 export type LibraryQuery = z.infer<typeof libraryQuery>;

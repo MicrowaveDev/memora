@@ -18,7 +18,6 @@ interface LibraryResult {
   items: CommittedItem[];
   keywords: { keyword: string; count: number }[];
   untaggedCount: number;
-  taggedCount: number;
   total: number;
 }
 
@@ -29,10 +28,11 @@ export class LibraryRepository {
     const pageSize = 50;
     const offset = (filters.page - 1) * pageSize;
     const type = filters.type === 'all' ? Prisma.empty : Prisma.sql`WHERE d.type = ${filters.type}`;
-    const selection = filters.keyword
-      ? Prisma.sql`WHERE keywords ? ${filters.keyword}`
-      : filters.untagged
-        ? Prisma.sql`WHERE jsonb_array_length(keywords) = 0`
+    const keywords = filters.keyword ? [filters.keyword] : (filters.keywords ?? []);
+    const selection =
+      keywords.length || filters.untagged
+        ? Prisma.sql`WHERE jsonb_exists_any(keywords, ${keywords}::text[])
+          OR (${Boolean(filters.untagged)} AND jsonb_array_length(keywords) = 0)`
         : Prisma.empty;
     const [result] = await this.prisma.$queryRaw<LibraryResult[]>`
       WITH blocks AS (
@@ -60,7 +60,6 @@ export class LibraryRepository {
         ), '[]'::jsonb) AS items,
         COALESCE((SELECT jsonb_agg(topics ORDER BY keyword COLLATE "C") FROM topics), '[]'::jsonb) AS keywords,
         (SELECT count(*)::int FROM blocks WHERE jsonb_array_length(keywords) = 0) AS "untaggedCount",
-        (SELECT count(*)::int FROM blocks WHERE jsonb_array_length(keywords) > 0) AS "taggedCount",
         (SELECT count(*)::int FROM matching) AS total
     `;
     return { ...result!, page: filters.page, pageSize };

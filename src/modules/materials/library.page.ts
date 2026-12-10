@@ -1,17 +1,7 @@
-import MarkdownIt from 'markdown-it';
+import { escapeHtml as escape, renderAnswer } from './library.markdown.js';
 import type { LibraryPage } from './library.repository.js';
 import type { LibraryQuery } from './materials.schema.js';
 
-const markdown = new MarkdownIt({ html: false, linkify: false });
-markdown.disable('image');
-markdown.validateLink = (url: string) => /^https:\/\//i.test(url);
-const escape = (value: string) => markdown.utils.escapeHtml(value);
-
-const types = {
-  all: 'All',
-  questions_answers: 'Questions & answers',
-  project: 'Projects',
-} as const;
 const typeLabels = { questions_answers: 'Questions & answers', project: 'Project' } as const;
 const dateFormat = new Intl.DateTimeFormat('en', { dateStyle: 'medium', timeZone: 'UTC' });
 
@@ -19,6 +9,7 @@ function libraryUrl(filters: LibraryQuery) {
   const params = new URLSearchParams();
   if (filters.type !== 'all') params.set('type', filters.type);
   if (filters.keyword) params.set('keyword', filters.keyword);
+  for (const keyword of filters.keywords ?? []) params.append('keywords', keyword);
   if (filters.untagged) params.set('untagged', filters.untagged);
   if (filters.page > 1) params.set('page', String(filters.page));
   return params.size ? '/?' + params : '/';
@@ -45,45 +36,54 @@ export function signInPage(message?: string) {
     </form></main>`);
 }
 
-function topicLink(label: string, count: number, url: string, active: boolean, searchable = false) {
-  return `<li ${searchable ? 'data-keyword' : ''}><a href="${escape(url)}" ${active ? 'aria-current="true"' : ''}>
-    <span>${escape(label)}</span><span class="topic-count">${count}</span></a></li>`;
+function topicOption(
+  name: 'keywords' | 'untagged',
+  value: string,
+  label: string,
+  count: number,
+  checked: boolean,
+) {
+  return `<li ${name === 'keywords' ? 'data-keyword' : ''}><label class="topic-option">
+    <input type="checkbox" name="${name}" value="${escape(value)}"${checked ? ' checked' : ''}>
+    <span class="topic-label">${escape(label)}</span><span class="topic-count">${count}</span>
+  </label></li>`;
 }
 
 export function libraryPage(filters: LibraryQuery, page?: LibraryPage) {
-  const selected = filters.keyword || (filters.untagged ? 'Untagged' : 'All');
-  const allUrl = libraryUrl({ type: filters.type, page: 1 });
-  const chips = Object.entries(types)
-    .map(
-      ([type, label]) =>
-        `<a href="${escape(libraryUrl({ ...filters, type: type as LibraryQuery['type'], page: 1 }))}"
-      ${filters.type === type ? 'aria-current="true"' : ''}>${label}</a>`,
-    )
-    .join('');
+  const selected = new Set(filters.keyword ? [filters.keyword] : filters.keywords);
+  const selectedCount = selected.size + Number(Boolean(filters.untagged));
   const clear = '<a class="quiet" href="/">Clear filters</a>';
-  const filterIsActive = filters.type !== 'all' || Boolean(filters.keyword || filters.untagged);
+  const filterIsActive = filters.type !== 'all' || selectedCount > 0;
+
   const results =
     page?.items
       .map(
         (item) => `<article class="entry" data-testid="library-block">
-    <header><span class="entry-type">${typeLabels[item.type]}</span>
-      <span class="source">${escape(item.documentTitle)}</span></header>
-    <h2>${escape(item.title)}</h2><div class="reading">${markdown.render(item.body)}</div>
-    <footer>
-      <ul class="tags" aria-label="Keywords">${item.keywords
-        .map(
-          (tag) =>
-            `<li><a href="${escape(
-              libraryUrl({ type: filters.type, keyword: tag, page: 1 }),
-            )}">${escape(tag)}</a></li>`,
-        )
-        .join('')}</ul>
-      <span class="revision">Revision ${item.revision} · <time datetime="${escape(item.updatedAt)}">${dateFormat.format(
-        new Date(item.updatedAt),
-      )}</time></span>
-    </footer></article>`,
+    <header>
+      <h2>${escape(item.title)}</h2>
+      <div class="entry-meta">
+        <span class="entry-type">${typeLabels[item.type]}</span>
+        <span class="source">${escape(item.documentTitle)}</span>
+        <span class="revision">Revision ${item.revision} · <time datetime="${escape(item.updatedAt)}">${dateFormat.format(
+          new Date(item.updatedAt),
+        )}</time></span>
+      </div>
+    </header>
+    <div class="reading">${renderAnswer(item.body, item.type)}</div>
+    ${
+      item.keywords.length
+        ? `<ul class="tags" aria-label="Keywords">${item.keywords
+            .map(
+              (tag) =>
+                `<li><a href="${escape(libraryUrl({ type: filters.type, keyword: tag, page: 1 }))}">${escape(tag)}</a></li>`,
+            )
+            .join('')}</ul>`
+        : ''
+    }
+  </article>`,
       )
       .join('') ?? '';
+
   const pageCount = page ? Math.ceil(page.total / page.pageSize) : 0;
   const pagination =
     page && pageCount > 1 && page.page <= pageCount
@@ -94,42 +94,13 @@ export function libraryPage(filters: LibraryQuery, page?: LibraryPage) {
       : '';
 
   const topics = page
-    ? `<details class="topics" open>
-    <summary>Topics <span>${escape(selected)}</span></summary>
-    <nav aria-label="Topics"><h2>Topics</h2>
-      <label class="visually-hidden" for="topic-filter">Find a keyword</label>
-      <input id="topic-filter" type="search" placeholder="Find a keyword" autocomplete="off" hidden>
-      <ul>${topicLink(
-        'All',
-        page.untaggedCount + page.taggedCount,
-        allUrl,
-        !filters.keyword && !filters.untagged,
-      )}
-        ${topicLink(
-          'Untagged',
-          page.untaggedCount,
-          libraryUrl({ type: filters.type, page: 1, untagged: 'true' }),
-          filters.untagged === 'true',
-        )}
-        ${page.keywords
-          .map(({ keyword, count }) =>
-            topicLink(
-              keyword,
-              count,
-              libraryUrl({ type: filters.type, keyword, page: 1 }),
-              filters.keyword === keyword,
-              true,
-            ),
-          )
-          .join('')}
-      </ul><p data-empty-topics hidden>No matching keywords.</p>
-    </nav></details>`
+    ? renderTopics(page, filters, selected, selectedCount, filterIsActive ? clear : '')
     : '';
 
   let state = '';
   if (!page) {
     state = `<div class="state" role="alert"><h2>Could not load materials</h2><a class="quiet"
-      href="${escape(libraryUrl(filters))}">Retry</a></div>`;
+      href="${escape(libraryUrl(filters))}">Retry</a> ${filterIsActive ? clear : ''}</div>`;
   } else if (!results) {
     state =
       !filterIsActive && page.total === 0
@@ -137,17 +108,44 @@ export function libraryPage(filters: LibraryQuery, page?: LibraryPage) {
         : `<div class="state"><h2>No matching blocks</h2>${
             page.total > 0
               ? `<a class="quiet" href="${escape(libraryUrl({ ...filters, page: 1 }))}">Go to first page</a>`
-              : clear
+              : ''
           }</div>`;
   }
   return layout(
-    `<div class="workspace">${topics}<main class="library" id="main">
-    <div class="heading"><h1>All materials</h1>
-      <nav class="types" aria-label="Document type">${chips}</nav></div>
-    <div class="selection"><p>Topic <strong>${escape(selected)}</strong>
-      ${page ? `<span>· ${page.total} ${page.total === 1 ? 'block' : 'blocks'}</span>` : ''}</p>
-      ${filterIsActive && (results || !page) ? clear : ''}</div>
-    ${state}${results}${pagination}</main></div>`,
+    `<div class="workspace">${topics}<main class="library" id="main" aria-label="Materials library">
+    ${state}${results ? `<div class="entries">${results}</div>` : ''}${pagination}</main></div>`,
     true,
   );
+}
+
+function renderTopics(
+  page: LibraryPage,
+  filters: LibraryQuery,
+  selected: Set<string>,
+  selectedCount: number,
+  clear: string,
+) {
+  const counts = new Map(page.keywords.map(({ keyword, count }) => [keyword, count]));
+  for (const keyword of selected) if (!counts.has(keyword)) counts.set(keyword, 0);
+  const search = counts.size
+    ? `<label class="visually-hidden" for="topic-filter">Find a keyword</label>
+        <input id="topic-filter" type="search" placeholder="Find a keyword" autocomplete="off" hidden>`
+    : '';
+  return `<details class="topics" open>
+    <summary>Keywords${selectedCount ? ` <span>${selectedCount} selected</span>` : ''}</summary>
+    <form class="topic-form" method="get" action="/" aria-label="Filter by keywords">
+      <h2>Keywords</h2>
+      ${filters.type !== 'all' ? `<input type="hidden" name="type" value="${filters.type}">` : ''}
+      ${search}
+      <ul>
+        ${topicOption('untagged', 'true', 'Untagged', page.untaggedCount, Boolean(filters.untagged))}
+        ${[...counts]
+          .map(([keyword, count]) =>
+            topicOption('keywords', keyword, keyword, count, selected.has(keyword)),
+          )
+          .join('')}
+      </ul>
+      <p data-empty-topics hidden>No matching keywords.</p>
+      <div class="topic-actions"><button class="primary" type="submit">Apply filters</button>${clear}</div>
+    </form></details>`;
 }
