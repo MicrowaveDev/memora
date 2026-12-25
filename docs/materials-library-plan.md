@@ -2,6 +2,8 @@
 
 Status: independently reviewed twice; mandatory findings resolved and confirmed. Ready for implementation subject to the explicit deployment prerequisites. The status above records the design review. Track implementation, checks and prerequisites in [materials-library-progress.md](materials-library-progress.md).
 
+The [Live search proposal](#follow-up--prepared-matches-for-live-5) is a separate planning item. Existing API behavior remains unchanged.
+
 ## Contents
 
 1. [Owner requirements](#owner-requirements)
@@ -175,3 +177,32 @@ Dependency order: Memora source/import/search contract first, website/read auth 
 ## Review record
 
 Independent read-only review by `review_memora_plan` returned revise for four correctness details, while judging the overall architecture proportionate. Coordinator independently verified the existing search's pre-return slice and vector schema, and incorporated the requested conditional-write/no-op semantics, embedding fingerprint, cutoff-before-final-top-three and post-commit disconnect semantics. All three usability clarifications were adopted: exact read DTO, source get/put round-trip, and separation of sidebar tags from SQL lexical search. No generic locks service, queue, second ranker or permissions product was added. On a second pass the reviewer confirmed **ready, no mandatory findings remain**. This confirms design readiness, not runtime accuracy/security/latency. Full disposition is in [materials-library-plan-review.md](materials-library-plan-review.md).
+
+## Follow-up · prepared matches for Live (#5)
+
+Proposed extension to the Materials service after the original review. [Micro Trainer Live](https://github.com/MicrowaveDev/micro-trainer/pull/26) needs zero to three distinct, ranked questions with usable answers. Each question can have multiple formulations. Three formulations of one question still occupy one result slot.
+
+### P0 · filter before limiting
+
+[Search today](../src/modules/materials/materials.service.ts) applies the semantic cutoff and takes three results across the entire materials corpus. The client can discard projects or unanswered questions only after that limit. First reproduce the loss with a fixture containing a project, an unanswered block and three eligible Q&A blocks. Compare unfiltered and eligible results at each boundary, including the SQL candidate limits.
+
+If confirmed, extend the existing POST /v1/materials/search schema. Proposed opt-in request:
+
+```json
+{"query":"How do you monitor latency?","type":"questions_answers","answeredOnly":true}
+```
+
+- Preserve the original query-only request, response shape, search-only token, timeout and cutoff. No change to Interview mode or Pika. Reject unknown fields and require the Q&A type for answeredOnly. Roll out server support before a client enables these options. An older strict server rejects extra fields. Never retry a rejected question automatically.
+- Apply eligibility to both semantic and keyword candidate pools before their limits, retaining corpus and index fingerprint isolation. Use normalized source metadata for eligibility. Exclude empty or whitespace-only bodies, trimmed bodies equal to the question, the case-insensitive body marker question-only and the normalized keyword question-only. Keep those entries available for browsing. If new index metadata is necessary, backfill it and check counts before enabling the option.
+- Keep hybrid order among eligible hits, apply the semantic cutoff, deduplicate by (documentKey, blockKey), then take up to three. Never fill unused slots with below-cutoff results. Preserve the existing snippet fields and truncation flag. The viewer-authorized library supplies full answers. A valid empty list and an unavailable or uncalibrated search must remain distinct.
+- Test legacy requests, mixed corpora including more ineligible rows than the candidate limit, duplicate block keys in different documents, answer edits, empty results, authorization and timeouts. Compare top-1, top-3, false suggestions and latency on held-out data before deployment. Rollback starts by returning clients to query-only requests.
+
+### P1 · optional preferences and prepared styles
+
+- Evaluate optional preferredTags only after explicit client permission to transmit selected tags. Keep them out of provider embedding inputs and logs. Normalize and bound them like existing keywords. Start with a tie-break among eligible candidates before the final three. Preserve general answers and test a strong generic hit against a weak tagged hit. Defer a configurable limit.
+- Keep body as the required Simple answer. Plan optional senior and example fields on Q&A blocks only. Validate them as nonempty bounded Markdown when present. Keep the existing document size cap. Preserve missing fields on legacy reads. Update strict schemas, CLI, revision checks, import/export, storage, safe rendering and the viewer library together. Round-trip old and new fixtures. Keep indexing title plus body so style-only edits update the revision without re-embedding or duplicating matches.
+- Coordinate with the Career Workspace exporter after the schema is supported. Preserve reviewed source text, label hypothetical examples and never publish personal fixtures. A legacy writer must not silently erase prepared fields. Verify read-modify-write compatibility before enabling writes.
+
+### P2 · optional website search
+
+Keep the existing read-only catalog and filters. A future explicit Search action may present the first match open and up to two collapsed, with one answer visible at a time. Show distinct empty and error states. Require a separate decision on viewer search permission, processing disclosure and request limits. Never expose a search or management token in browser code.
