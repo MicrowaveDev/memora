@@ -40,9 +40,11 @@ export interface MemoryRow {
 }
 
 export interface MemorySearchRow extends MemoryRow {
+  preferred?: boolean;
   similarity: number;
 }
 
 export interface KeywordCandidateRow extends MemoryRow {
+  preferred?: boolean;
   keywordScore: number;
 }

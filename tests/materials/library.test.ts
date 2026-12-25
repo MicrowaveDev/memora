@@ -75,6 +75,7 @@ describe('materials reader', () => {
     }
     expect((await login(password, 'https://another.example.invalid')).statusCode).toBe(403);
     const loggedIn = await login();
+    expect(loggedIn.headers['memora-search-features']).toBe('preferredTags');
     expect(loggedIn.statusCode).toBe(303);
     const raw = String(loggedIn.headers['set-cookie']);
     expect(raw).toContain('__Host-memora-viewer=');
@@ -143,6 +144,7 @@ describe('materials reader', () => {
     const questions = Array.from({ length: 51 }, (_unused, index) =>
       block(`qa-${index}`, index === 1 ? [] : ['tools', 'recovery']),
     );
+    Object.assign(questions[0]!, { senior: 'Details', example: 'Hypothetical case' });
     expect((await put('questions', 'questions_answers', questions)).statusCode).toBe(200);
     expect(
       (
@@ -162,6 +164,7 @@ describe('materials reader', () => {
       'total',
       'untaggedCount',
     ]);
+    expect(first.items[1]).toMatchObject({ senior: 'Details', example: 'Hypothetical case' });
     expect(first.total).toBe(51);
     expect(first.items).toHaveLength(50);
     expect(first.items[0]).toEqual({

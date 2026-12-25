@@ -122,3 +122,24 @@ Fastify inject на 44 блоках. Восемь тем с ответами и 
 Сначала обновить сервер, затем включать параметры у клиентов. Старый сервер
 отклонит новые поля. Не повторять отклонённый запрос автоматически.
 Для отката сначала вернуть клиентов к запросам только с query.
+
+## Prepared Q&A (#9)
+
+Each block keeps Simple in body. Optional senior and example use the same
+nonempty 10,000 UTF-16 unit limit. Mark hypothetical examples explicitly.
+PUT replaces the entire document. Preserve optional fields from GET when
+editing. Existing JSON needs no migration. Only title and body are indexed.
+The authenticated library API returns available variants on the same item.
+
+Successful viewer login advertises `Memora-Search-Features: preferredTags`.
+Only send a company tag with separate permission. Search accepts an optional
+preferredTags array (up to 20 normalized keywords). Any match breaks equal
+hybrid scores among retrieved candidates before the three-result limit.
+It cannot relax eligibility or the similarity cutoff. No query retry is needed.
+CLI example on a configured synthetic server with fake embeddings
+`node dist/cli.js search "pump pressure" --preferred-tag company:fern`.
+
+Reproduce on a disposable empty pgvector database with DATABASE_URL pointing
+only there. Run `pnpm install --frozen-lockfile`, `pnpm prisma:generate`,
+`pnpm prisma:deploy`, `pnpm build`, `pnpm lint` and `pnpm test`.
+The materials tests use fake embeddings and loopback CLI requests.
