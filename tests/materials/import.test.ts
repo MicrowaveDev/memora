@@ -77,6 +77,201 @@ describe('materials import and search', () => {
   const get = (server: FastifyInstance, key = 'sample') =>
     server.inject({ method: 'GET', url: `/api/materials/${key}`, headers });
 
+  const search = (payload: Record<string, unknown>, server = app, auth = searchHeaders) =>
+    server.inject({ method: 'POST', url: '/v1/materials/search', headers: auth, payload });
+  const eligible = { query: 'latency', type: 'questions_answers', answeredOnly: true };
+
+  it.each([1, 21])(
+    'recovers answers hidden by a project and unanswered blocks (count %i)',
+    async (count) => {
+      const noise = { title: 'Latency latency', body: 'Latency latency', keywords: [] };
+      const answers = ['measure', 'measure response', 'measure response duration'].map(
+        (body, i) => ({
+          key: 'answer-' + i,
+          title: 'Latency',
+          body,
+          keywords: [],
+        }),
+      );
+      expect(
+        (
+          await put(app, {
+            ...fixtures(),
+            key: 'project',
+            type: 'project',
+            blocks: [{ ...noise, key: 'overview' }],
+          })
+        ).statusCode,
+      ).toBe(200);
+      expect(
+        (
+          await put(app, {
+            ...fixtures(),
+            blocks: [
+              ...Array.from({ length: count }, (_, i) => ({ ...noise, key: 'empty-' + i })),
+              ...answers,
+            ],
+          })
+        ).statusCode,
+      ).toBe(200);
+
+      const { indexFingerprint } = await prisma.materialDocument.findUniqueOrThrow({
+        where: { key: 'sample' },
+      });
+      const repo = new MemoryRepository(prisma);
+      const vector = await provider.embed(eligible.query);
+      const scope = { corpus: 'materials-v1', indexFingerprint };
+      const pools = (options: typeof scope) =>
+        repo.findScopedCandidates(eligible.query, vector, { limit: 20 }, options);
+      const legacy = (await search({ query: eligible.query })).json().snippets;
+      const keys = (rows: { metadata: unknown }[]) =>
+        rows.map((row) => (row.metadata as { blockKey: string }).blockKey);
+      const expected = answers.map((answer) => answer.key);
+      for (const pool of await pools(scope)) {
+        expect(keys(pool).filter((key) => expected.includes(key))).toHaveLength(
+          count === 1 ? 3 : 0,
+        );
+      }
+      expect(legacy).toHaveLength(3);
+      expect(
+        legacy.filter((hit: { blockKey: string }) => expected.includes(hit.blockKey)),
+      ).toHaveLength(count === 1 ? 1 : 0);
+      const filtered = { ...scope, materialType: eligible.type, answeredOnly: true };
+      for (const pool of await pools(filtered)) expect(keys(pool).sort()).toEqual(expected);
+      expect(
+        (await search(eligible)).json().snippets.map((hit: { blockKey: string }) => hit.blockKey),
+      ).toEqual(expected);
+    },
+  );
+
+  it('uses the current normalized source, including keyword edits without embedding changes', async () => {
+    const block = {
+      key: 'same',
+      title: 'Latency',
+      body: 'Measure latency',
+      keywords: [' Question-ONLY '],
+    };
+    const document = {
+      ...fixtures(),
+      blocks: [
+        block,
+        { ...block, key: 'marker', body: '  QuEsTiOn-OnLy ', keywords: [] },
+        { ...block, key: 'weak', body: 'one two three four five six seven', keywords: [] },
+      ],
+    };
+    expect((await put(app, document)).statusCode).toBe(200);
+    expect((await search(eligible)).json()).toEqual({ snippets: [] });
+    expect((await search({ ...eligible, answeredOnly: false })).json().snippets).toHaveLength(2);
+    expect((await get(app)).json().document.blocks).toHaveLength(3);
+    block.keywords = [];
+    expect((await put(app, document, 1)).json().embeddingCounts.generated).toBe(0);
+    expect((await search(eligible)).json().snippets).toMatchObject([{ blockKey: 'same' }]);
+    block.body = ' Latency ';
+    expect((await put(app, document, 2)).statusCode).toBe(200);
+    expect((await search(eligible)).json()).toEqual({ snippets: [] });
+    block.body = 'Monitor latency';
+    expect((await put(app, document, 3)).statusCode).toBe(200);
+    expect((await search(eligible)).json().snippets).toMatchObject([
+      { text: 'Latency\n\nMonitor latency' },
+    ]);
+    // Import rejects blank answers, simulate older persisted payloads directly.
+    for (const body of ['', ' \t\n\u00a0']) {
+      block.body = body;
+      await prisma.materialDocument.update({
+        where: { key: document.key },
+        data: { payload: document },
+      });
+      expect((await search(eligible)).json()).toEqual({ snippets: [] });
+    }
+  });
+
+  it('isolates both pools and deduplicates by document and block before taking three', async () => {
+    const block = { key: 'same', title: 'Latency', body: 'Measure latency', keywords: [] };
+    for (const key of ['first', 'second', 'third', 'fourth', 'project']) {
+      expect(
+        (
+          await put(app, {
+            ...fixtures(),
+            key,
+            type: key === 'project' ? 'project' : eligible.type,
+            blocks: [{ ...block, body: key === 'first' ? 'latency '.repeat(300) : block.body }],
+          })
+        ).statusCode,
+      ).toBe(200);
+    }
+    expect((await search({ query: 'latency', type: 'project' })).json().snippets).toMatchObject([
+      { documentKey: 'project' },
+    ]);
+    const row = await prisma.memory.findFirstOrThrow({
+      where: { metadata: { path: ['documentKey'], equals: 'first' } },
+    });
+    const metadata = row.metadata as Record<string, string>;
+    const repo = new MemoryRepository(prisma);
+    const vector = await provider.embed(eligible.query);
+    for (const override of [{}, { corpus: 'other' }, { indexFingerprint: 'other' }]) {
+      await repo.createWithEmbedding(
+        {
+          memoryType: 'semantic',
+          content: row.content,
+          importance: 0.5,
+          confidence: 1,
+          metadata: { ...metadata, ...override },
+        },
+        vector,
+      );
+    }
+    const pools = await repo.findScopedCandidates(
+      eligible.query,
+      vector,
+      { limit: 20 },
+      {
+        corpus: 'materials-v1',
+        indexFingerprint: metadata.indexFingerprint!,
+        materialType: eligible.type,
+        answeredOnly: true,
+      },
+    );
+    for (const pool of pools) expect(pool).toHaveLength(5);
+    const hits = (await search(eligible)).json().snippets;
+    expect(hits).toHaveLength(3);
+    expect(new Set(hits.map((hit: { documentKey: string }) => hit.documentKey)).size).toBe(3);
+    expect(hits[0]).toMatchObject({
+      documentKey: 'first',
+      blockKey: 'same',
+      truncated: true,
+      text: row.content.slice(0, 2000),
+    });
+  });
+
+  it('rejects invalid filters and unauthorized searches before embedding and distinguishes failures from empty hits', async () => {
+    for (const payload of [
+      { query: 'x', answeredOnly: true },
+      { ...eligible, type: 'project' },
+      { ...eligible, type: 'unknown', answeredOnly: undefined },
+      { ...eligible, answeredOnly: 'true' },
+      { ...eligible, extra: 1 },
+    ]) {
+      expect((await search(payload)).statusCode).toBe(400);
+    }
+    expect((await search(eligible, app, { authorization: '' })).statusCode).toBe(401);
+    const uncalibrated = await buildApp(
+      { ...env, MATERIALS_MIN_SIMILARITY: undefined },
+      { embeddingProvider: provider },
+    );
+    try {
+      const response = await search(eligible, uncalibrated);
+      expect(response.statusCode).toBe(503);
+      expect(response.json().error.code).toBe('SEARCH_NOT_CALIBRATED');
+    } finally {
+      await uncalibrated.close();
+    }
+    expect((await search(eligible)).json()).toEqual({ snippets: [] });
+    provider.embed = async () => new Promise<number[]>(() => {});
+    const timeout = await search(eligible);
+    expect(timeout.statusCode).toBe(504);
+    expect(timeout.json().error.code).toBe('MATERIALS_TIMEOUT');
+  });
+
   it('round-trips canonical source, retains vectors for metadata edits, and removes only the owned index', async () => {
     const document = fixtures();
     expect((await put(app, document)).json()).toEqual({
