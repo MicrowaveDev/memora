@@ -36,11 +36,39 @@ export interface ListMemoriesFilter {
 export interface CandidateScope {
   corpus: string;
   indexFingerprint: string;
+  materialType?: string;
+  answeredOnly?: boolean;
 }
 
+// Match String.trim() even for legacy source rows containing only whitespace.
+const trimChars = ' \t\n\r\v\f\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff';
+
 function candidateScopeFilter(scope?: CandidateScope) {
-  return scope ? Prisma.sql`AND metadata->>'corpus' = ${scope.corpus}
-    AND metadata->>'indexFingerprint' = ${scope.indexFingerprint}` : Prisma.empty;
+  if (!scope) return Prisma.empty;
+  const type = scope.materialType
+    ? Prisma.sql`AND metadata->>'type' = ${scope.materialType}`
+    : Prisma.empty;
+  // Read canonical source in the candidate snapshot so keyword-only edits take
+  // effect even when the embedding is reused. No new index fields are required.
+  const answered = scope.answeredOnly
+    ? Prisma.sql`AND EXISTS (
+        SELECT 1 FROM material_documents d
+        CROSS JOIN LATERAL jsonb_array_elements(d.payload->'blocks') AS b(block)
+        WHERE d.key = memories.metadata->>'documentKey'
+          AND d.id::text = memories.metadata->>'documentId'
+          AND d.index_fingerprint = ${scope.indexFingerprint}
+          AND d.type = 'questions_answers'
+          AND block->>'key' = memories.metadata->>'blockKey'
+          AND btrim(block->>'body', ${trimChars}) <> ''
+          AND btrim(block->>'body', ${trimChars}) <> btrim(block->>'title', ${trimChars})
+          AND lower(btrim(block->>'body', ${trimChars})) <> 'question-only'
+          AND NOT (block->'keywords' @> '["question-only"]'::jsonb)
+      )`
+    : Prisma.empty;
+  return Prisma.sql`AND metadata->>'corpus' = ${scope.corpus}
+    AND metadata->>'indexFingerprint' = ${scope.indexFingerprint}
+    ${type}
+    ${answered}`;
 }
 
 export interface SimilarMemoriesOptions {

@@ -138,7 +138,7 @@ const materialsRoutes: FastifyPluginAsync<Options> = async (app, opts) => {
           'SEARCH_NOT_CALIBRATED',
           'Set a calibrated materials similarity cutoff.',
         );
-      return bounded(reply, 1000, (signal) => service.search(input.data.query, cutoff, signal));
+      return bounded(reply, 1000, (signal) => service.search(input.data, cutoff, signal));
     },
   );
 };

@@ -4,7 +4,7 @@ import type { EmbeddingProvider } from '../embeddings/embedding.provider.js';
 import { assertValidEmbedding } from '../embeddings/embedding.types.js';
 import type { MemorySearchService } from '../memories/memory-search.service.js';
 import { materialsCorpus, MaterialsRepository, type IndexBlock } from './materials.repository.js';
-import type { MaterialBlock, MaterialDocument } from './materials.schema.js';
+import type { MaterialBlock, MaterialDocument, MaterialsQuery } from './materials.schema.js';
 
 const hash = (text: string) => createHash('sha256').update(text).digest('hex');
 const indexText = ({ title, body }: MaterialBlock) => `${title}\n\n${body}`;
@@ -136,16 +136,29 @@ export class MaterialsService {
     return { key, removed: true };
   }
 
-  async search(query: string, cutoff: number, signal: AbortSignal) {
+  async search({ query, type, answeredOnly }: MaterialsQuery, cutoff: number, signal: AbortSignal) {
     if (await this.repo.hasOtherFingerprint(this.fingerprint)) throw reindexRequired();
     const result = await this.searchService.search(
       { query, limit: 50, includeScores: false },
       signal,
-      { corpus: materialsCorpus, indexFingerprint: this.fingerprint },
+      {
+        corpus: materialsCorpus,
+        indexFingerprint: this.fingerprint,
+        materialType: type,
+        answeredOnly,
+      },
     );
+    const seen = new Set<string>();
     return {
       snippets: result.memories
-        .filter((memory) => memory.similarity >= cutoff)
+        .filter(({ similarity, metadata }) => {
+          if (similarity < cutoff) return false;
+          const { documentKey, blockKey } = metadata as { documentKey: string; blockKey: string };
+          const key = JSON.stringify([documentKey, blockKey]);
+          if (seen.has(key)) return false;
+          seen.add(key);
+          return true;
+        })
         .slice(0, 3)
         .map(({ content, metadata }) => {
           const { documentKey, documentTitle, blockKey, blockTitle, type } = metadata as {

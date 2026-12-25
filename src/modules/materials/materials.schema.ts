@@ -58,7 +58,18 @@ export const putMaterial = z
   .object({ expectedRevision: revision, document: materialDocument })
   .strict();
 export const deleteMaterial = z.object({ expectedRevision: revision.min(1) }).strict();
-export const materialsQuery = z.object({ query: text(2000) }).strict();
+export const materialsQuery = z
+  .object({
+    query: text(2000),
+    type: materialType.optional(),
+    answeredOnly: z.boolean().optional(),
+  })
+  .strict()
+  .refine(
+    ({ type, answeredOnly }) => answeredOnly === undefined || type === 'questions_answers',
+    'answeredOnly requires questions_answers',
+  );
+export type MaterialsQuery = z.infer<typeof materialsQuery>;
 export type MaterialDocument = z.infer<typeof materialDocument>;
 export type MaterialBlock = z.infer<typeof block>;
 
