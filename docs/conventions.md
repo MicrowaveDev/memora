@@ -89,6 +89,10 @@ Resist adding a new HTTP endpoint. Memora's entire external surface is the OpenA
 proxy plus health checks; a new capability should be something the proxy does automatically
 or a cron you run, not a route callers have to learn.
 
+Owner-requested local exception: dedicated `INTERVIEW_MODE=true` exposes the single prepared-material
+search route instead of the learning proxy. It reuses existing search/repository/provider code;
+see [interview-service.md](interview-service.md). This is not a general CRUD API.
+
 ## Don't build a second copy of something that already exists
 
 Before writing a new repository method, check `MemoryRepository` — it already has `findById`,

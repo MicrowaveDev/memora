@@ -1,7 +1,7 @@
 import { EmbeddingGenerationError, VectorSearchError } from '../../common/errors/app-error.js';
 import { assertValidEmbedding } from '../embeddings/embedding.types.js';
 import type { EmbeddingProvider } from '../embeddings/embedding.provider.js';
-import { MemoryRepository } from './memory.repository.js';
+import { MemoryRepository, type CandidateScope } from './memory.repository.js';
 import { fromDbMemoryStatus, fromDbMemoryType } from './memory.types.js';
 import type { SearchMemoriesInput } from './memory.schema.js';
 import type { MemoryDto } from './memory.service.js';
@@ -38,29 +38,29 @@ export class MemorySearchService {
     private readonly lifecycleService: LifecycleService,
   ) {}
 
-  async search(input: SearchMemoriesInput): Promise<SearchMemoriesResult> {
+  async search(input: SearchMemoriesInput, signal?: AbortSignal,
+    scope?: CandidateScope): Promise<SearchMemoriesResult> {
+    signal?.throwIfAborted();
     let embedding: number[];
     try {
-      embedding = await this.embeddingProvider.embed(input.query);
+      embedding = await this.embeddingProvider.embed(input.query, signal);
     } catch {
+      signal?.throwIfAborted();
       throw new EmbeddingGenerationError();
     }
     assertValidEmbedding(embedding, this.embeddingDimensions);
 
-    const [semanticRows, keywordRows] = await Promise.all([
-      this.repo.findSimilarMemories(embedding, {
-        limit: this.candidateLimit,
-        minSimilarity: input.minSimilarity,
-        memoryType: input.memoryType,
-      }),
-      this.repo.findKeywordCandidates(input.query, {
-        limit: this.candidateLimit,
-        memoryType: input.memoryType,
-      }),
-    ]).catch(() => {
+    const options = { limit: this.candidateLimit, minSimilarity: input.minSimilarity, memoryType: input.memoryType };
+    const [semanticRows, keywordRows] = await (scope
+      ? this.repo.findScopedCandidates(input.query, embedding, options, scope)
+      : Promise.all([
+        this.repo.findSimilarMemories(embedding, options),
+        this.repo.findKeywordCandidates(input.query, options),
+      ])).catch(() => {
       throw new VectorSearchError();
     });
 
+    signal?.throwIfAborted();
     const candidates = mergeCandidates(semanticRows, keywordRows);
     const ranked = rankMemories(candidates, this.rankingWeights, this.recencyDecayDays);
 
@@ -73,9 +73,11 @@ export class MemorySearchService {
     // `top` already has each memory at most once (mergeCandidates dedupes by
     // id), so a memory matched by both semantic and keyword retrieval still
     // counts as exactly one access.
-    await this.lifecycleService.recordAccessAndReinforce(
-      top.map((r) => ({ id: r.candidate.id, strength: r.candidate.strength })),
-    );
+    if (!scope) {
+      await this.lifecycleService.recordAccessAndReinforce(
+        top.map((r) => ({ id: r.candidate.id, strength: r.candidate.strength })),
+      );
+    }
 
     return {
       query: input.query,

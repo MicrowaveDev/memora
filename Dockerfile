@@ -14,7 +14,7 @@ RUN pnpm prisma:generate
 
 COPY tsconfig.json ./
 COPY src ./src
-RUN pnpm build
+RUN pnpm build && node --input-type=module -e "await import('./dist/prisma-client.js')"
 
 FROM node:22-alpine
 WORKDIR /app
