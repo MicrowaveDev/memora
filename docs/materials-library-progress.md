@@ -132,7 +132,8 @@ editing. Existing JSON needs no migration. Only title and body are indexed.
 The authenticated library API returns available variants on the same item.
 
 Successful viewer login advertises `Memora-Search-Features: preferredTags`.
-Only send a company tag with separate permission. Search accepts an optional
+Explain that connected search sends the selected company tag to the configured server.
+Send it only with an authorized query. Search accepts an optional
 preferredTags array (up to 20 normalized keywords). Any match breaks equal
 hybrid scores among retrieved candidates before the three-result limit.
 It cannot relax eligibility or the similarity cutoff. No query retry is needed.
