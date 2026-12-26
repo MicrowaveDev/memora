@@ -8,6 +8,8 @@ interface LibraryItem {
   blockKey: string;
   title: string;
   body: string;
+  senior?: string;
+  example?: string;
   keywords: string[];
 }
 interface CommittedItem extends LibraryItem {
@@ -38,6 +40,7 @@ export class LibraryRepository {
       WITH blocks AS (
         SELECT d.key AS "documentKey", d.title AS "documentTitle", d.type,
           entry.value->>'key' AS "blockKey", entry.value->>'title' AS title,
+          entry.value->>'senior' AS senior, entry.value->>'example' AS example,
           entry.value->>'body' AS body, entry.value->'keywords' AS keywords,
           d.revision, d.updated_at AS "updatedAt", entry.ordinality
         FROM "material_documents" d
@@ -52,7 +55,7 @@ export class LibraryRepository {
       )
       SELECT
         COALESCE((
-          SELECT jsonb_agg(to_jsonb(item) - 'ordinality' ORDER BY item."documentKey" COLLATE "C", item.ordinality)
+          SELECT jsonb_agg(jsonb_strip_nulls(to_jsonb(item) - 'ordinality') ORDER BY item."documentKey" COLLATE "C", item.ordinality)
           FROM (
             SELECT * FROM matching ORDER BY "documentKey" COLLATE "C", ordinality
             LIMIT ${pageSize} OFFSET ${offset}

@@ -38,6 +38,21 @@ export interface CandidateScope {
   indexFingerprint: string;
   materialType?: string;
   answeredOnly?: boolean;
+  preferredTags?: string[];
+}
+
+// Use the eligibility snapshot, without copying tags to the index.
+function preference(scope?: CandidateScope) {
+  if (!scope?.preferredTags?.length) return Prisma.empty;
+  return Prisma.sql`, EXISTS (
+    SELECT 1 FROM material_documents d
+    CROSS JOIN LATERAL jsonb_array_elements(d.payload->'blocks') AS b(block)
+    WHERE d.id::text = memories.metadata->>'documentId'
+      AND d.key = memories.metadata->>'documentKey'
+      AND d.index_fingerprint = ${scope.indexFingerprint}
+      AND block->>'key' = memories.metadata->>'blockKey'
+      AND jsonb_exists_any(block->'keywords', ${scope.preferredTags}::text[])
+  ) AS preferred`;
 }
 
 // Match String.trim() even for legacy source rows containing only whitespace.
@@ -223,7 +238,7 @@ export class MemoryRepository {
         : Prisma.empty;
 
     return this.prisma.$queryRaw<MemorySearchRow[]>`
-      SELECT ${MEMORY_ROW_COLUMNS}, 1 - (embedding <=> ${vectorLiteral}::vector) AS similarity
+      SELECT ${MEMORY_ROW_COLUMNS}, 1 - (embedding <=> ${vectorLiteral}::vector) AS similarity ${preference(options.scope)}
       FROM "memories"
       WHERE embedding IS NOT NULL
       AND status = 'ACTIVE'
@@ -290,7 +305,7 @@ export class MemoryRepository {
 
     return this.prisma.$queryRaw<KeywordCandidateRow[]>`
       SELECT ${MEMORY_ROW_COLUMNS},
-        ts_rank(to_tsvector('english', content), plainto_tsquery('english', ${query})) AS "keywordScore"
+        ts_rank(to_tsvector('english', content), plainto_tsquery('english', ${query})) AS "keywordScore" ${preference(options.scope)}
       FROM "memories"
       WHERE to_tsvector('english', content) @@ plainto_tsquery('english', ${query})
       AND status = 'ACTIVE'

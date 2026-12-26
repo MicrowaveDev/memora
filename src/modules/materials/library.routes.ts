@@ -63,6 +63,7 @@ const libraryRoutes: FastifyPluginAsync<{ env: Env }> = async (app, { env }) => 
         );
       }
       if (!result.accepted) return html(reply.code(401), signInPage('Incorrect password.'));
+      reply.header('Memora-Search-Features', 'preferredTags');
       return reply.redirect('/', 303);
     },
   );

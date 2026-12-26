@@ -136,7 +136,11 @@ export class MaterialsService {
     return { key, removed: true };
   }
 
-  async search({ query, type, answeredOnly }: MaterialsQuery, cutoff: number, signal: AbortSignal) {
+  async search(
+    { query, type, answeredOnly, preferredTags }: MaterialsQuery,
+    cutoff: number,
+    signal: AbortSignal,
+  ) {
     if (await this.repo.hasOtherFingerprint(this.fingerprint)) throw reindexRequired();
     const result = await this.searchService.search(
       { query, limit: 50, includeScores: false },
@@ -146,6 +150,7 @@ export class MaterialsService {
         indexFingerprint: this.fingerprint,
         materialType: type,
         answeredOnly,
+        preferredTags,
       },
     );
     const seen = new Set<string>();

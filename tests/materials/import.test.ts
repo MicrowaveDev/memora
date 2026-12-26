@@ -81,6 +81,33 @@ describe('materials import and search', () => {
     server.inject({ method: 'POST', url: '/v1/materials/search', headers: auth, payload });
   const eligible = { query: 'latency', type: 'questions_answers', answeredOnly: true };
 
+  it('prefers a tied block before the cap without promoting weaker matches', async () => {
+    const blocks = ['a', 'b', 'c', 'd'].map((key) => ({
+      key,
+      title: 'Latency',
+      body: 'Measure latency',
+      keywords: [key],
+    }));
+    blocks.push({ key: 'weak', title: 'Latency pump', body: 'pump', keywords: ['weak'] });
+    expect((await put(app, { ...fixtures(), blocks })).statusCode).toBe(200);
+    await prisma.memory.updateMany({ data: { createdAt: new Date(0) } });
+    const query = { query: 'latency' };
+    const original = (await search(query)).json().snippets;
+    expect(original).toHaveLength(3);
+    const missing = blocks
+      .slice(0, 4)
+      .find((b) => !original.some((s: { blockKey: string }) => s.blockKey === b.key))!;
+    const preferred = (
+      await search({ ...query, preferredTags: [missing.key.toUpperCase(), 'weak'] })
+    ).json().snippets;
+    expect(preferred.map((s: { blockKey: string }) => s.blockKey)).toEqual([
+      missing.key,
+      original[0].blockKey,
+      original[1].blockKey,
+    ]);
+    expect((await search({ ...query, preferredTags: [' '] })).statusCode).toBe(400);
+  });
+
   it.each([1, 21])(
     'recovers answers hidden by a project and unanswered blocks (count %i)',
     async (count) => {
@@ -527,10 +554,24 @@ describe('materials import and search', () => {
       );
     try {
       await writeFile(settings, `MEMORA_URL=${url}\nMEMORA_TOKEN=${token}\n`);
-      await writeFile(source, JSON.stringify(fixtures()));
+      const doc = fixtures();
+      const styles = {
+        senior: 'Check the pressure limit.',
+        example: 'Hypothetical: suppose a valve fails.',
+      };
+      Object.assign(doc.blocks[0]!, styles);
+      Object.assign(doc.blocks[1]!, { senior: 'Read both signals.' });
+      await writeFile(source, JSON.stringify(doc));
       expect(
         JSON.parse((await cli('materials', 'put', source, '--if-revision', '0')).stdout).revision,
       ).toBe(1);
+      expect(
+        JSON.parse((await cli('materials', 'put', source, '--if-revision', '1')).stdout).changed,
+      ).toBe(false);
+      const saved = JSON.parse((await cli('materials', 'get', 'sample')).stdout).document.blocks;
+      expect(saved[0]).toMatchObject(styles);
+      expect(saved[1]).toEqual(doc.blocks[1]);
+      expect(provider.batches.flat().join(' ')).not.toContain(styles.senior);
       expect(JSON.parse((await cli('materials', 'list')).stdout)).toHaveLength(1);
       expect(JSON.parse((await cli('materials', 'get', 'sample')).stdout).document.key).toBe(
         'sample',

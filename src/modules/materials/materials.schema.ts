@@ -35,6 +35,8 @@ const block = z
     key: materialKey,
     title: text(300),
     body: text(10000),
+    senior: text(10000).optional(),
+    example: text(10000).optional(),
     keywords: boundedArray(keyword, 20).transform((values) => [...new Set(values)]),
   })
   .strict();
@@ -62,6 +64,7 @@ export const materialsQuery = z
   .object({
     query: text(2000),
     type: materialType.optional(),
+    preferredTags: boundedArray(keyword, 20).optional(),
     answeredOnly: z.boolean().optional(),
   })
   .strict()

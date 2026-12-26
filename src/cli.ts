@@ -2,6 +2,7 @@ import { open, readFile } from 'node:fs/promises';
 import { parse } from 'dotenv';
 import {
   materialDocument,
+  materialsQuery,
   materialKey,
   revision,
   uploadLimit,
@@ -12,12 +13,13 @@ const help = `Usage: node dist/cli.js [--env-file PATH] COMMAND
   materials get KEY
   materials put FILE --if-revision N
   materials remove KEY --if-revision N
-  search "query"
+  search "query" [--preferred-tag TAG]
 
 Set MEMORA_URL and MEMORA_TOKEN in the env file (default ./.env).
 Process environment overrides the file. Use HTTPS or loopback HTTP.
 Source example:
 {"key":"sample","title":"Sample","type":"questions_answers","blocks":[{"key":"first","title":"How did it work?","body":"An invented answer.","keywords":["backend"]}]}
+Optional senior and example strings accompany body (Simple). Label hypothetical examples explicitly.
 Use type project for project sections. Each block has its own keywords.
 Write the document value from get to the input file before editing.
 Use revision 0 for creation and the revision from get for edits and removals.
@@ -114,8 +116,17 @@ async function source(file: string) {
 
 async function command(args: string[]) {
   const [group, sub, operand, flag, version] = args;
-  if (group === 'search' && args.length === 2 && sub?.trim()) {
-    return { path: '/v1/materials/search', method: 'POST', body: { query: sub } };
+  if (
+    group === 'search' &&
+    (args.length === 2 || (args.length === 4 && operand === '--preferred-tag')) &&
+    sub?.trim()
+  ) {
+    const input = materialsQuery.safeParse({
+      query: sub,
+      preferredTags: flag === undefined ? undefined : [flag],
+    });
+    if (!input.success) throw new CliError('USAGE');
+    return { path: '/v1/materials/search', method: 'POST', body: input.data };
   }
   if (group !== 'materials') throw new CliError('USAGE');
   if (sub === 'list' && args.length === 2) return { path: '/api/materials', method: 'GET' };

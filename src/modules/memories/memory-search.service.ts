@@ -64,6 +64,13 @@ export class MemorySearchService {
     const candidates = mergeCandidates(semanticRows, keywordRows);
     const ranked = rankMemories(candidates, this.rankingWeights, this.recencyDecayDays);
 
+    if (scope?.preferredTags?.length) {
+      const preferred = new Set([...semanticRows, ...keywordRows].filter(row => row.preferred).map(row => row.id));
+      // Stable sort preserves existing tie breakers within each group.
+      ranked.sort((a, b) => b.score - a.score ||
+        Number(preferred.has(b.candidate.id)) - Number(preferred.has(a.candidate.id)));
+    }
+
     const filtered =
       input.minScore !== undefined ? ranked.filter((r) => r.score >= input.minScore!) : ranked;
     const top = filtered.slice(0, input.limit);
