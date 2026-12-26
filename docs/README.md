@@ -8,6 +8,7 @@ you'll hit while reading or extending the code.
 | Doc | Read this when you want to know... |
 | --- | --- |
 | [architecture.md](architecture.md) | How the proxy composes the memory engine, how a module is built, and why there's no shared DI container |
+| [Rust architecture review (Russian)](rust-architecture-review.md) | Whether to port Memora to Rust and how to evaluate offline search in Micro Trainer |
 | [data-model.md](data-model.md) | What every field on `Memory`, `MemoryRelationship`, and `ChatSession` means, and why the schema is shaped the way it is |
 | [request-lifecycle.md](request-lifecycle.md) | What actually happens, file by file, when a chat completion comes in |
 | [conventions.md](conventions.md) | The pattern the modules follow, how errors are modeled, and how to extend the engine |
